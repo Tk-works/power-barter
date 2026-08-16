@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# PyCharm / IDE
+.idea/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Generated simulation output (regenerate on demand, don't track)
+*.png
+!docs/**/*.png
+
+# Env/secrets
+.env
+
+# Build artifacts
+build/
+dist/
+
+# PlatformIO (Phase 7)
+.pio/

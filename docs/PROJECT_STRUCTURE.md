@@ -1,0 +1,178 @@
+# Power Barter — Project Structure
+
+**LoRa-Based Distributed PV Monitoring and "Power Barter" Management System for Community Microgrids**
+
+This is the canonical reference for the build. It supersedes the earlier draft — it folds in the supervisor's meeting guidance and the scope trims from the review. Everything we build in this chat should trace back to a line item here.
+
+## 1. One-line framing
+
+A DC-side household energy model + community simulation engine that compares energy-sharing mechanisms (no sharing → rule-based barter → optimised, efficiency vs. fairness), backed by a small physical ESP32-S3 + LoRa sensing prototype that validates the measurement and communication layer only. Simulation carries the research contribution; hardware carries the "this is real and it works" proof.
+
+## 2. Scope boundaries
+
+**Core — must work:**
+1. Product/protocol survey (ACDC Express–type commercial landscape, Cape Town scenario, existing UPS/inverter comms options) — short research task, done early, feeds the design-factors section of the lit review
+2. Single-household energy model: PV, load, battery, grid, DC bus — energy conservation must hold
+3. Community simulation engine: N households, real irradiance/load data + synthetic household classes
+4. Coordination engine: no-sharing baseline, rule-based barter, one parametrised optimisation engine (γ = 0 → efficiency benchmark, γ > 0 → fairness-aware)
+5. Points ledger / settlement layer
+6. Dashboard: community / household / barter / alerts (including ghost-load / abnormal-consumption detection)
+7. ESP32-S3 sensing node measuring the DC bus (battery/PV side), not AC mains
+8. LoRa communication: node → gateway
+9. Gateway/server/database
+10. LoRa performance testing: range, RSSI, SNR, packet loss, latency
+11. Sensor accuracy testing vs. a reference meter
+12. Firmware power budget: sleep current, projected node battery life
+
+**Research component — this is the actual contribution/argument of the report:**
+13. Comparative study: no-sharing vs. rule-based vs. optimised-efficiency vs. optimised-fair
+14. Scalability sweep in simulation (5 → 10 → 20 → 50 households)
+15. Efficiency/fairness trade-off analysis (γ sweep)
+
+**Optional / stretch — only after everything above is solid, in priority order:**
+16. Scheduling engine (future energy requests, feasibility check against PV/battery/load forecast)
+17. Simple forecasting (moving average or regression) feeding the dashboard and the scheduling check
+18. Multi-context comparison (housing estate vs. campsite vs. small neighborhood — just different simulation parameter sets)
+19. ML/pattern recognition beyond simple forecasting
+20. Simulated-only physical switching/control logic
+
+**Out of scope — explicitly, per supervisor:**
+- Designing or building an inverter, UPS, or physical switch box
+- Connecting to or testing on a real housing estate
+- Any physical AC-side control
+
+## 3. Architecture
+
+```
+                              POWER BARTER SYSTEM
+                                      |
+            +-------------------------+-------------------------+
+            |                         |                         |
+            v                         v                         v
+    SENSING & COMMS            SIMULATION ENGINE           RESEARCH LAYER
+   (physical validation)       (community-scale)         (product/protocol
+            |                         |                     survey, design
+      ESP32-S3 node            Households (N)               factors)
+      DC current/voltage     PV / Load / Battery / Grid
+      sensing                Real + synthetic data
+      LoRa TX                       |
+            |                       |
+            v                       v
+      LoRa Gateway  ------->  ENERGY DATA LAYER
+            |                       |
+            v                       v
+         SERVER / API <-------------+
+            |
+      +-----+------------------+-------------------+
+      |                        |                    |
+      v                        v                    v
+   Database          COORDINATION ENGINE      Forecasting (stretch)
+                              |
+      +-----------------------+-----------------------+
+      |                       |                        |
+      v                       v                        v
+  No-Sharing            Rule-Based Barter      Optimisation Engine (γ)
+  (baseline)                                    γ = 0 → efficiency
+                                                 γ > 0 → fairness-aware
+      +-----------------------+-----------------------+
+                              |
+                              v
+                      POWER ALLOCATION
+                              |
+                              v
+                    BARTER LEDGER / POINTS
+                              |
+                              v
+                          DASHBOARD
+        (community / household / barter / schedule / alerts,
+                incl. ghost-load detection)
+```
+
+## 4. Subsystems
+
+**4.1 Household energy model** — `P_PV(t)`, `P_load(t)`, `SOC(t)`, `P_grid(t)`, `P_share(t)`. DC bus framing throughout (12V/24V), not AC mains. This is the foundational unit everything else scales from.
+
+**4.2 Community simulation engine** — instantiates N households with heterogeneous PV/battery/load. Data sources: (a) real irradiance — SAURAN or NASA POWER for Cape Town; (b) real household load shapes from a public residential load dataset (morning/evening peaks, weekday/weekend variation); (c) synthetic household classes — daytime worker, work-from-home, high-energy, PV-heavy, battery-heavy.
+
+**4.3 Coordination engine** — three tiers, not four:
+- No-sharing (reference case)
+- Rule-based barter: `alpha_i(t) = D_i(t) / sum_j D_j(t)`, `E_i_share(t) = alpha_i(t) * E_surplus(t)`
+- Optimisation engine with fairness knob: minimise `C_community + gamma * Phi(S_1...S_N)`, where Phi is Jain's fairness index or a Gini coefficient on per-household net benefit (pick one, define it now, don't leave it abstract). γ=0 reduces to the pure efficiency benchmark; sweeping γ produces the efficiency/fairness trade-off curve that is the project's central result.
+
+**4.4 Points ledger** — `Points_i = k * (E_given_i - E_received_i)`, baseline. Kept as a separate settlement layer sitting on top of whatever the coordination engine allocates — don't let it become the point of the project; it's bookkeeping, not the contribution.
+
+**4.5 Dashboard** — community view (aggregate power/PV/load/battery/grid/surplus), household view (own power/PV/SOC/consumption/points), barter view (offers, requests, transaction history), alerts (grid unstable, battery low, energy shortage, surplus available, **and ghost-load / abnormal consumption** — the "device left drawing power" case from the supervisor's heater story).
+
+**4.6 Sensing node** — XIAO ESP32-S3 + current/voltage sensing on the DC bus + LoRa transceiver. Pipeline: acquisition → filtering → `P = VI` → energy accumulation (`E = ∫P dt`) → packet formation → LoRa TX → sleep. Deliberately does not touch AC mains or attempt inverter integration — that survey work (section 2, item 1) tells you what's realistic to read non-invasively if you go there at all.
+
+**4.7 LoRa link** — raw LoRa (not LoRaWAN, unless a reason emerges to need it). Parameters to sweep: spreading factor, bandwidth, coding rate, TX power, packet size. Metrics to log: RSSI, SNR, packet loss, range, latency, node energy consumption per transmission.
+
+**4.8 Gateway / server / database** — gateway receives LoRa packets, forwards to a FastAPI server, which writes to SQLite (Postgres only if SQLite genuinely becomes a bottleneck, which is unlikely at this scale) and exposes the same API the simulation and dashboard consume.
+
+**4.9 Forecasting (stretch)** — moving average or simple regression on PV/load, feeding the scheduling feasibility check. No ML beyond this unless the deterministic core, ledger, and at least the rule-based + one optimisation comparison are already done and written up.
+
+**4.10 Scheduling (stretch)** — household submits `energy request + date/time + amount + priority`; system checks against PV/battery/load forecast + existing commitments to estimate feasibility.
+
+## 5. Tech stack
+
+- **Firmware:** ESP32-S3, C/C++, Arduino framework (or ESP-IDF if finer power control is needed later)
+- **LoRa:** raw LoRa radio library
+- **Backend:** Python, FastAPI
+- **Database:** SQLite
+- **Simulation:** Python, NumPy, Pandas, SciPy, Matplotlib
+- **Optimisation:** SciPy optimisation or Pyomo; CVXPY only if the formulation outgrows them
+- **Frontend:** Plotly Dash (fastest path to a working research dashboard) or React + TypeScript if a more polished app is wanted and time allows
+
+## 6. Repository layout
+
+```
+power-barter/
+  firmware/            ESP32-S3 sensing node (PlatformIO or Arduino sketch)
+  gateway/              LoRa gateway service
+  backend/
+    app/
+      models/           household/energy data models
+      coordination/      no-sharing, rule-based, optimisation engine
+      ledger/           points/settlement logic
+      forecasting/       stretch: moving average / regression
+    tests/
+  simulation/
+    households.py       household + community classes
+    engine.py           simulation runner
+    scenarios/          parameter sets (household counts, context comparisons)
+  dashboard/            Dash or React app
+  data/                 irradiance, load profiles, synthetic generators
+  docs/                 report drafts, design notes, this file
+```
+
+## 7. Build order (this is the roadmap for this chat)
+
+1. Single-household energy model — PV/load/battery/grid, verify energy conservation
+2. Scale to a community — 1 → 5 → 20+ simulated households, real + synthetic data feeding in
+3. Baseline: no-sharing outcomes (grid imports/exports, PV self-consumption)
+4. Rule-based barter: surplus/deficit detection → allocation → exchange → points → ledger
+5. Optimisation engine with γ knob (efficiency ↔ fairness), reproduces baseline + rule-based as reference points
+6. Dashboard wired to simulation output (community/household/barter/alerts, incl. ghost-load)
+7. Physical sensing node: ESP32-S3 DC-side sensing → LoRa TX
+8. Gateway/server/database receiving real node data, feeding the same dashboard
+9. Validation: sensor accuracy vs. reference meter, LoRa range/RSSI/SNR/packet loss/latency, node power budget
+10. Comparative results write-up: no-sharing vs. rule-based vs. optimised-efficiency vs. optimised-fair, plus scalability sweep
+11. Stretch, only if time remains: scheduling, forecasting, multi-context comparison
+
+## 8. Evaluation matrix
+
+| Metric | No Sharing | Rule-Based | Optimised (γ=0) | Optimised (γ>0, fair) |
+|---|---|---|---|---|
+| Grid imports | ✓ | ✓ | ✓ | ✓ |
+| PV self-consumption | ✓ | ✓ | ✓ | ✓ |
+| Community cost | ✓ | ✓ | ✓ | ✓ |
+| Individual benefit | ✓ | ✓ | ✓ | ✓ |
+| Fairness (Jain's / Gini) | ✓ | ✓ | ✓ | ✓ |
+| Computation time | ✓ | ✓ | ✓ | ✓ |
+| Scalability (5→50 households) | ✓ | ✓ | ✓ | ✓ |
+
+Plus, separately, the hardware/comms validation set: sensor accuracy, LoRa range, RSSI, SNR, packet loss, latency, node battery life.
+
+## 9. Report thesis
+
+"I developed a distributed LoRa-based DC-side monitoring prototype, validated its sensing and communication performance experimentally, and built a simulation framework to compare energy-sharing mechanisms — quantifying the efficiency/fairness trade-off across no-sharing, rule-based, and optimised allocation in a community with heterogeneous PV generation, demand, and storage."

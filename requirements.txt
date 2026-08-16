@@ -1,0 +1,18 @@
+# Phase 1-2 (simulation core)
+numpy
+pandas
+matplotlib
+scipy
+pytest
+
+# Phase 5 (optimisation) - add if scipy.optimize isn't enough
+# pyomo
+# cvxpy
+
+# Phase 6 (dashboard) - pick one when you get there
+# dash
+# streamlit
+
+# Phase 8 (backend/API)
+# fastapi
+# uvicorn
