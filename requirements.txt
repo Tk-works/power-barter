@@ -4,6 +4,8 @@ pandas
 matplotlib
 scipy
 pytest
+pvlib      # clear-sky PV model (simulation/pv_model.py)
+requests   # NASA POWER real-irradiance fetch (optional, needs unrestricted internet)
 
 # Phase 5 (optimisation) - add if scipy.optimize isn't enough
 # pyomo

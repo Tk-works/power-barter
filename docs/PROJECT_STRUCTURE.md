@@ -34,10 +34,10 @@ A DC-side household energy model + community simulation engine that compares ene
 17. Simple forecasting (moving average or regression) feeding the dashboard and the scheduling check
 18. Multi-context comparison (housing estate vs. campsite vs. small neighborhood — just different simulation parameter sets)
 19. ML/pattern recognition beyond simple forecasting
-20. Simulated-only physical switching/control logic
+20. **Two-node COTS physical barter demo** — a second complete rig (cheap off-the-shelf PV panel/power bank, an inverter/UPS chosen specifically for exposing monitoring data — current draw, charging state — over an interface an ESP32/Pi can read, plus DC wiring between the two) so the points ledger runs against real power moving between two emulated households, not just simulated numbers. Supervisor-funded if pursued (confirm current budget — see `docs/sw5_prior_correspondence.md`). Possible test venues floated: a weekend camping trip, or a longer rooftop deployment on Menzies with lab officer safety sign-off. This is the fuller version of item 7's single sensing node, not a replacement for it — only take this on once the core list and single-node validation are solid.
 
 **Out of scope — explicitly, per supervisor:**
-- Designing or building an inverter, UPS, or physical switch box
+- Designing or building an inverter, UPS, or physical switch box from scratch (COTS units with a data interface are fine, and expected if the item 20 stretch goal is pursued — see `docs/sw5_prior_correspondence.md`)
 - Connecting to or testing on a real housing estate
 - Any physical AC-side control
 
@@ -92,7 +92,10 @@ A DC-side household energy model + community simulation engine that compares ene
 
 **4.1 Household energy model** — `P_PV(t)`, `P_load(t)`, `SOC(t)`, `P_grid(t)`, `P_share(t)`. DC bus framing throughout (12V/24V), not AC mains. This is the foundational unit everything else scales from.
 
-**4.2 Community simulation engine** — instantiates N households with heterogeneous PV/battery/load. Data sources: (a) real irradiance — SAURAN or NASA POWER for Cape Town; (b) real household load shapes from a public residential load dataset (morning/evening peaks, weekday/weekend variation); (c) synthetic household classes — daytime worker, work-from-home, high-energy, PV-heavy, battery-heavy.
+**4.2 Community simulation engine** — instantiates N households with heterogeneous PV/battery/load. Data sources:
+(a) real irradiance — clear-sky (Ineichen-Perez) model via pvlib, tied to Cape Town's real lat/lon (`simulation/pv_model.py`, implemented Phase 2); NASA POWER real-measured irradiance is wired up as an upgrade path but needs a machine with normal internet access to fetch;
+(b) real household load shapes — Low Carbon London (5,567 real UK households, half-hourly, open CC-BY 4.0, implemented in `simulation/real_load_data.py`) is the ready-to-use source; UCT DataFirst's own Domestic Electrical Load Metering dataset (South African households, produced by UCT's Energy Research Centre — https://www.datafirst.uct.ac.za/dataportal/index.php/catalog/759) is the contextually ideal source but needs a free account + data use agreement and a parser once the column layout is confirmed — see `data/README.md` for both;
+(c) synthetic household classes — daytime worker, work-from-home, high-energy, PV-heavy, battery-heavy (`simulation/household_classes.py`), used as the default and always available with no external dependency.
 
 **4.3 Coordination engine** — three tiers, not four:
 - No-sharing (reference case)

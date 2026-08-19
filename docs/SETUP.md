@@ -46,16 +46,19 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-`requirements.txt` (in this folder) currently has just the Phase 1-2 essentials — numpy, pandas, matplotlib, scipy, pytest. It has the later-phase libraries commented out; uncomment as we reach each phase rather than installing everything up front.
+`requirements.txt` (repo root) currently has the Phase 1-2 essentials — numpy, pandas, matplotlib, scipy, pytest, pvlib (clear-sky PV model), requests (optional real-irradiance fetch). It has the later-phase libraries commented out; uncomment as we reach each phase rather than installing everything up front.
 
-Run the tests and demo to confirm the environment works:
+Run the tests and demos to confirm the environment works:
 
 ```powershell
-python -m pytest tests/ -v
-python simulation\engine.py
+python -m pytest -v
+python -m simulation.engine
+python -m simulation.community_engine
 ```
 
-You should see 6 tests pass and a `phase1_household_demo.png` appear in `simulation\`.
+Run demos with `-m` from the repo root, not by pointing python directly at the file — that's what makes the `simulation.*` package imports resolve. You should see 19 tests pass and `phase1_household_demo.png` / `phase2_community_demo.png` appear in `simulation\`.
+
+In PyCharm, right-click the repo root in the project tree → **Mark Directory as → Sources Root** once — after that, right-click → Run on any file inside `simulation/` works too, without needing `-m` from a terminal.
 
 ## 5. Firmware toolchain (Phase 7 — not needed yet, but for reference)
 

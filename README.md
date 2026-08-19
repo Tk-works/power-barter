@@ -11,13 +11,16 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest -v
-python simulation\engine.py
+python -m simulation.engine
+python -m simulation.community_engine
 ```
+
+Run demos with `-m` from the repo root (not `python simulation\engine.py`) so the package imports resolve. In PyCharm, right-click the repo root once → **Mark Directory as → Sources Root**, and then right-click → Run on any file works too.
 
 ## Status
 
 - [x] Phase 1 — single-household energy model (PV/load/battery/grid, DC bus, energy conservation verified)
-- [ ] Phase 2 — community simulation engine
+- [x] Phase 2 — community simulation engine (mixed household classes, real Cape Town clear-sky PV via pvlib)
 - [ ] Phase 3 — no-sharing baseline
 - [ ] Phase 4 — rule-based barter engine
 - [ ] Phase 5 — optimisation engine with fairness knob
