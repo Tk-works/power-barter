@@ -13,6 +13,7 @@ pip install -r requirements.txt
 python -m pytest -v
 python -m simulation.engine
 python -m simulation.community_engine
+python -m simulation.baseline
 ```
 
 Run demos with `-m` from the repo root (not `python simulation\engine.py`) so the package imports resolve. In PyCharm, right-click the repo root once → **Mark Directory as → Sources Root**, and then right-click → Run on any file works too.
@@ -21,7 +22,7 @@ Run demos with `-m` from the repo root (not `python simulation\engine.py`) so th
 
 - [x] Phase 1 — single-household energy model (PV/load/battery/grid, DC bus, energy conservation verified)
 - [x] Phase 2 — community simulation engine (mixed household classes, real Cape Town clear-sky PV via pvlib)
-- [ ] Phase 3 — no-sharing baseline
+- [x] Phase 3 — no-sharing baseline (shared metrics module, scalability sweep 5→50 households, cost + fairness reference case)
 - [ ] Phase 4 — rule-based barter engine
 - [ ] Phase 5 — optimisation engine with fairness knob
 - [ ] Phase 6 — dashboard
