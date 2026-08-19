@@ -2,15 +2,20 @@
 Phase 1 demo runner: simulate a single household over 24h, verify energy
 conservation, print a summary, and save a plot.
 
-Run: python engine.py
+Run from the repo root: python -m simulation.engine
+(In PyCharm: mark the repo root as a Sources Root once, then right-click ->
+Run works directly too.)
 """
 
+import os
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from households import Household, BatteryParams, check_energy_conservation
-from synthetic_profiles import synthetic_pv_profile, synthetic_load_profile
+from simulation.households import Household, BatteryParams, check_energy_conservation
+from simulation.synthetic_profiles import synthetic_pv_profile, synthetic_load_profile
+
+OUTPUT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def main():
@@ -70,8 +75,9 @@ def main():
     axes[1].set_ylim(0, 100)
 
     fig.tight_layout()
-    fig.savefig("phase1_household_demo.png", dpi=130)
-    print("\nPlot saved to phase1_household_demo.png")
+    out_path = os.path.join(OUTPUT_DIR, "phase1_household_demo.png")
+    fig.savefig(out_path, dpi=130)
+    print(f"\nPlot saved to {out_path}")
 
 
 if __name__ == "__main__":

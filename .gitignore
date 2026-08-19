@@ -30,3 +30,8 @@ dist/
 
 # PlatformIO (Phase 7)
 .pio/
+
+# Large real-world datasets (download locally, don't commit - see data/README.md)
+data/*.csv
+data/*.zip
+!data/.gitkeep
