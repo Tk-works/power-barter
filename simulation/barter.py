@@ -64,6 +64,14 @@ Nash equilibrium, out of scope for a rule-based tier.
 import numpy as np
 import pandas as pd
 
+# Round-trip efficiency of moving energy from one household to another over
+# the local DC link: bidirectional DC-DC converter efficiency (real COTS
+# units sit around 92-96%) plus cable losses. Sharing is not free, and this
+# is what makes that concrete. Set to 1.0 for lossless energy accounting,
+# which is what the allocation-key literature implicitly assumes (those are
+# billing mechanisms, not power-flow models).
+DEFAULT_TRANSFER_EFFICIENCY = 0.95
+
 
 def classify_surplus_deficit(per_household: dict) -> pd.DataFrame:
     """
@@ -114,21 +122,25 @@ def _safe_ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
     return (numerator / denom).fillna(0.0)
 
 
-def rule_based_allocate(classified: pd.DataFrame, priority_weights: dict | None = None) -> pd.DataFrame:
+def rule_based_allocate(classified: pd.DataFrame, priority_weights: dict | None = None,
+                         transfer_efficiency: float = DEFAULT_TRANSFER_EFFICIENCY) -> pd.DataFrame:
     """
     Sub-component 2: pooled, dynamic, symmetric pro-rata allocation.
 
-    At each timestep t, let S(t) = total surplus, D(t) = total deficit,
-    cleared(t) = min(S(t), D(t)) - the amount that can actually change hands
-    given what's physically available. Each household's take is proportional
-    to its own share of the relevant total:
+    At each timestep t, let S(t) = total surplus, D(t) = total deficit, and
+    eta = transfer_efficiency. Energy is lost in transit, so what receivers
+    can actually be given is capped by what survives the transfer:
 
-        given_i(t)    = surplus_i(t) / S(t) * cleared(t)
-        received_i(t) = w_i(t) * deficit_i(t) / W(t) * cleared(t)
+        deliverable(t) = min(eta * S(t), D(t))     # what arrives
+        drawn(t)       = deliverable(t) / eta      # what givers supply
+
+        given_i(t)    = surplus_i(t) / S(t) * drawn(t)
+        received_i(t) = w_i(t) * deficit_i(t) / W(t) * deliverable(t)
 
     where W(t) = sum_j w_j(t) * deficit_j(t), and w_i(t) is an optional
     priority weight (default 1 for everyone, every step - plain pro-rata is
-    the w=1 special case, not a different code path).
+    the w=1 special case, not a different code path). At eta = 1 this
+    reduces exactly to lossless min(S, D) clearing.
 
     priority_weights: optional {household: weight} dict. weight can be a
     scalar (applied to every step for that household) or an array-like with
@@ -137,27 +149,31 @@ def rule_based_allocate(classified: pd.DataFrame, priority_weights: dict | None 
     Two regimes, handled explicitly rather than as one blended formula -
     this matters for what weight is allowed to affect:
 
-      Full coverage (D(t) <= S(t)): there's enough surplus for everyone, so
-      every deficit household simply receives its own full deficit - no
+      Full coverage (eta * S(t) >= D(t)): enough surplus reaches everyone,
+      so every deficit household simply receives its own full deficit - no
       rationing decision exists, so priority weight has (correctly) no
       effect here. Surplus households each contribute their pro-rata share
-      of the (unweighted) total needed, D(t).
+      of D(t)/eta - slightly more than the raw deficit, because the givers
+      collectively cover the transfer losses too.
 
-      Shortfall (D(t) > S(t)): every surplus household gives everything it
-      has (fully absorbed), and the scarce S(t) is rationed across deficit
-      households by weighted pro-rata share - this is the only regime where
-      priority weight actually matters, which is the correct behaviour: you
-      can't "prioritise" your way to more than is physically available.
-      received_i(t) is defensively clipped to deficit_i(t) in this branch,
-      since an extreme weight ratio could otherwise push a small-deficit,
-      high-weight household above its own need; a proper water-filling
-      redistribution of the resulting leftover is one of the flagged
-      extensions in this module's docstring, not built in here.
+      Shortfall (eta * S(t) < D(t)): every surplus household gives
+      everything it has (fully absorbed), and the scarce eta * S(t) that
+      arrives is rationed across deficit households by weighted pro-rata
+      share - this is the only regime where priority weight actually
+      matters, which is the correct behaviour: you can't "prioritise" your
+      way to more than is physically available. received_i(t) is
+      defensively clipped to deficit_i(t) in this branch, since an extreme
+      weight ratio could otherwise push a small-deficit, high-weight
+      household above its own need; a proper water-filling redistribution
+      of the resulting leftover is one of the flagged extensions in this
+      module's docstring, not built in here.
 
     Returns a DataFrame shaped like `classified`, columns p2p_given_kw,
-    p2p_received_kw. Invariant (tested): sum_i(given_i(t)) ==
-    sum_i(received_i(t)) == cleared(t) at every t, except in the rare
-    weight-clipping edge case above.
+    p2p_received_kw. Invariant (tested): eta * sum_i(given_i(t)) ==
+    sum_i(received_i(t)) at every t, except in the rare weight-clipping
+    edge case above. The shortfall, (1 - eta) * sum_i(given_i(t)), is
+    energy genuinely lost in conversion/transmission - it is not
+    bookkeeping slack, and it is what makes sharing physically costly.
     """
     df = classified
     weight = pd.Series(1.0, index=df.index, name="weight")
@@ -184,17 +200,23 @@ def rule_based_allocate(classified: pd.DataFrame, priority_weights: dict | None 
     total_deficit = by_step["deficit_kw"].transform("sum")
     total_weighted_deficit = weighted_deficit.groupby(level="step").transform("sum")
 
-    full_coverage = total_deficit <= total_surplus
+    eta = float(transfer_efficiency)
+    if not 0 < eta <= 1:
+        raise ValueError(f"transfer_efficiency must be in (0, 1], got {eta}")
+
+    full_coverage = (eta * total_surplus) >= total_deficit
 
     # Full-coverage regime: everyone gets their own deficit exactly; surplus
-    # households each contribute their pro-rata share of what's actually needed.
-    given_full = _safe_ratio(surplus, total_surplus) * total_deficit
+    # households each contribute their pro-rata share of D/eta - the extra
+    # 1/eta is the transfer loss the givers collectively absorb.
+    given_full = _safe_ratio(surplus, total_surplus) * (total_deficit / eta)
     received_full = deficit
 
-    # Shortfall regime: every surplus household gives everything; the scarce
-    # total_surplus is rationed across deficit households by weighted share.
+    # Shortfall regime: every surplus household gives everything; the
+    # eta * total_surplus that actually arrives is rationed across deficit
+    # households by weighted share.
     given_short = surplus
-    raw_received_short = _safe_ratio(weighted_deficit, total_weighted_deficit) * total_surplus
+    raw_received_short = _safe_ratio(weighted_deficit, total_weighted_deficit) * (eta * total_surplus)
     received_short = np.minimum(raw_received_short, deficit)
 
     given = given_full.where(full_coverage, given_short)
@@ -204,3 +226,108 @@ def rule_based_allocate(classified: pd.DataFrame, priority_weights: dict | None 
         "p2p_given_kw": given,
         "p2p_received_kw": received,
     }, index=df.index)
+
+
+def settle(per_household: dict, allocated: pd.DataFrame) -> dict:
+    """
+    Sub-component 3: apply an allocation back onto each household's
+    timeseries, producing corrected post-barter outcomes.
+
+    Mechanically: energy a household *received* displaces what it would
+    otherwise have taken from the grid (p_grid_import), or - if its grid was
+    down that step - reduces what it simply had to go without (p_unmet).
+    Energy a household *gave* is no longer available to export
+    (p_grid_export), or, during an outage, is no longer wasted
+    (p_pv_curtailed). There's never any ambiguity about which column to
+    reduce: a household either has a grid connection that step (import, no
+    unmet) or doesn't (unmet, no import), never both.
+
+    Sharing works during a grid outage. This assumes the households are
+    joined by a local DC interconnect they own, independent of the utility
+    network - consistent with the DC-bus framing throughout this project and
+    with the bidirectional DC-DC converters specified for the hardware demo.
+    It IS an assumption with a physical cost (that link has to exist and be
+    paid for), and the load-shedding results depend on it, so it belongs in
+    the report's assumptions section rather than buried in code.
+
+    Simplification, stated plainly: this is an *ex-post* settlement layer.
+    Households are simulated independently first, and the allocation is
+    applied afterwards, so received energy offsets grid import / unmet
+    demand but is never stored in the receiver's battery - battery
+    trajectories are exactly those of the independent simulation. This is
+    not a shortcut around the literature, it is what the literature
+    actually does: Chatel et al. (2026, RSER 239:117139, s2.5.2) describe
+    Virtual Net Billing as the DSO recording individual production and
+    consumption and applying allocation coefficients "ex post for
+    settlement purposes". A fully integrated co-simulation, clearing the
+    pool inside each timestep so households can bank what they receive, is
+    a natural thing for Phase 5 to do differently.
+
+    Returns a new {name: DataFrame} dict with the same columns as the input
+    plus p2p_given_kw / p2p_received_kw, so metrics.py and every downstream
+    consumer work on it unchanged - that's what makes the Phase 4 vs.
+    Phase 3 comparison apples-to-apples.
+    """
+    settled = {}
+    for name, df in per_household.items():
+        alloc = allocated.xs(name, level="household")
+        given = alloc["p2p_given_kw"].to_numpy()
+        received = alloc["p2p_received_kw"].to_numpy()
+
+        out = df.copy()
+        grid_up = out["grid_available"].to_numpy() if "grid_available" in out else np.ones(len(out), dtype=bool)
+
+        # Receivers: displace grid import when connected, unmet demand when not.
+        out["p_grid_import"] = np.where(grid_up, out["p_grid_import"] - received, out["p_grid_import"])
+        if "p_unmet" in out:
+            out["p_unmet"] = np.where(grid_up, out["p_unmet"], out["p_unmet"] - received)
+
+        # Givers: displace export when connected, curtailment when not.
+        out["p_grid_export"] = np.where(grid_up, out["p_grid_export"] - given, out["p_grid_export"])
+        if "p_pv_curtailed" in out:
+            out["p_pv_curtailed"] = np.where(grid_up, out["p_pv_curtailed"], out["p_pv_curtailed"] - given)
+
+        # Guard against tiny negative residues from floating-point subtraction.
+        for col in ("p_grid_import", "p_grid_export", "p_unmet", "p_pv_curtailed"):
+            if col in out:
+                out[col] = out[col].clip(lower=0.0)
+
+        out["p2p_given_kw"] = given
+        out["p2p_received_kw"] = received
+        settled[name] = out
+
+    return settled
+
+
+def check_settled_conservation(settled: dict) -> pd.Series:
+    """
+    Post-settlement energy balance, per household summed across the
+    community. Received energy is an inflow at the household's bus and
+    given energy an outflow, so the Phase 1 identity picks up two terms:
+
+        p_pv + p_grid_import + p_batt_discharge + p_unmet + p2p_received
+          = p_load + p_grid_export + p_batt_charge + p_pv_curtailed + p2p_given
+
+    Returns the per-timestep imbalance (should be ~0 everywhere). Note this
+    balances at the *household* bus: the transfer losses live between buses,
+    so community-wide sum(given) - sum(received) = (1 - eta) * sum(given)
+    is a genuine physical loss, not an imbalance - see
+    transfer_loss_kw() below.
+    """
+    imbalance = None
+    for df in settled.values():
+        lhs = (df["p_pv"] + df["p_grid_import"] + df["p_batt_discharge"]
+               + df.get("p_unmet", 0) + df["p2p_received_kw"])
+        rhs = (df["p_load"] + df["p_grid_export"] + df["p_batt_charge"]
+               + df.get("p_pv_curtailed", 0) + df["p2p_given_kw"])
+        diff = lhs - rhs
+        imbalance = diff if imbalance is None else imbalance + diff
+    return imbalance
+
+
+def transfer_loss_kw(settled: dict) -> pd.Series:
+    """Community-wide power lost in transfer at each timestep: what givers
+    supplied minus what receivers actually got."""
+    given = sum(df["p2p_given_kw"] for df in settled.values())
+    received = sum(df["p2p_received_kw"] for df in settled.values())
+    return given - received

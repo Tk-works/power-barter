@@ -4,7 +4,10 @@ import pytest
 
 from simulation.community import Community
 from simulation.household_classes import make_household_config
-from simulation.barter import classify_surplus_deficit, step_totals, rule_based_allocate
+from simulation.barter import (
+    classify_surplus_deficit, step_totals, rule_based_allocate,
+    settle, check_settled_conservation, transfer_loss_kw,
+)
 
 
 def small_community_result(n_steps=20, dt_h=0.5):
@@ -84,9 +87,10 @@ def make_classified(rows):
 
 
 def test_full_coverage_all_deficit_met():
-    # One step, surplus (10) exceeds total deficit (3 + 2 = 5).
+    # One step, surplus (10) exceeds total deficit (3 + 2 = 5). Lossless, so
+    # this isolates the allocation ratios from the transfer-loss maths.
     classified = make_classified({0: {"A": (10.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 2.0)}})
-    result = rule_based_allocate(classified)
+    result = rule_based_allocate(classified, transfer_efficiency=1.0)
     assert result.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(3.0)
     assert result.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(2.0)
     # Surplus household A only gives away what was actually needed (5 of its 10).
@@ -94,22 +98,73 @@ def test_full_coverage_all_deficit_met():
 
 
 def test_partial_coverage_scales_pro_rata():
-    # One step, surplus (4) is less than total deficit (3 + 1 = 4)... use a
-    # genuine shortfall: surplus 2, deficit 3 + 1 = 4.
+    # Genuine shortfall: surplus 2, deficit 3 + 1 = 4. Lossless.
     classified = make_classified({0: {"A": (2.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 1.0)}})
-    result = rule_based_allocate(classified)
+    result = rule_based_allocate(classified, transfer_efficiency=1.0)
     # B has 3/4 of total deficit, C has 1/4 - cleared = 2, split pro-rata.
     assert result.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(1.5)
     assert result.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(0.5)
     assert result.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(2.0)
 
 
+def test_full_coverage_givers_absorb_transfer_losses():
+    """Under full coverage the receivers still get exactly their deficit -
+    the givers supply extra to cover what's lost in transit."""
+    classified = make_classified({0: {"A": (10.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 2.0)}})
+    result = rule_based_allocate(classified, transfer_efficiency=0.5)
+    assert result.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(3.0)
+    assert result.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(2.0)
+    # 5 kW must arrive, at 50% efficiency, so 10 kW has to be supplied.
+    assert result.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(10.0)
+
+
+def test_shortfall_receivers_bear_transfer_losses():
+    """Under shortfall the givers are already giving everything, so the
+    losses come out of what arrives."""
+    classified = make_classified({0: {"A": (2.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 1.0)}})
+    result = rule_based_allocate(classified, transfer_efficiency=0.5)
+    assert result.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(2.0)  # everything
+    # Only 1.0 kW arrives, split 3:1 by deficit share.
+    assert result.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(0.75)
+    assert result.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(0.25)
+
+
+def test_efficiency_shifts_the_regime_boundary():
+    """Surplus 5, deficit 4.5: full coverage when lossless, but a shortfall
+    once only 80% of it arrives."""
+    classified = make_classified({0: {"A": (5.0, 0.0), "B": (0.0, 4.5)}})
+    lossless = rule_based_allocate(classified, transfer_efficiency=1.0)
+    assert lossless.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(4.5)
+    assert lossless.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(4.5)
+
+    lossy = rule_based_allocate(classified, transfer_efficiency=0.8)
+    assert lossy.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(5.0)   # all of it
+    assert lossy.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(4.0)  # 0.8 * 5
+
+
+@pytest.mark.parametrize("eta", [0.0, -0.1, 1.5])
+def test_invalid_transfer_efficiency_raises(eta):
+    classified = make_classified({0: {"A": (1.0, 0.0), "B": (0.0, 1.0)}})
+    with pytest.raises(ValueError, match="transfer_efficiency"):
+        rule_based_allocate(classified, transfer_efficiency=eta)
+
+
+def mixed_community_result(n_steps=48, dt_h=0.5):
+    """A community that actually has a market: prosumers *and* consumers."""
+    configs = [make_household_config(n, c) for n, c in
+               [("A", "pv_heavy"), ("B", "battery_heavy"), ("C", "daytime_worker"),
+                ("D", "consumer_no_pv"), ("E", "consumer_small_pv")]]
+    community = Community(configs)
+    return community.simulate(n_steps, dt_h, pv_source="synthetic"), n_steps
+
+
 def test_conservation_invariant_across_random_community():
-    result, _ = small_community_result(n_steps=48, dt_h=0.5)
+    result, _ = mixed_community_result()
     classified = classify_surplus_deficit(result.per_household)
-    allocated = rule_based_allocate(classified)
+    allocated = rule_based_allocate(classified, transfer_efficiency=1.0)
     totals = step_totals(classified)
     cleared = np.minimum(totals["surplus_kw"], totals["deficit_kw"])
+    assert cleared.sum() > 0  # guard: a degenerate community would pass vacuously
     given_per_step = allocated["p2p_given_kw"].groupby(level="step").sum()
     received_per_step = allocated["p2p_received_kw"].groupby(level="step").sum()
     np.testing.assert_allclose(given_per_step.to_numpy(), cleared.to_numpy(), atol=1e-9)
@@ -127,11 +182,11 @@ def test_never_allocates_more_than_own_deficit_or_surplus():
 def test_priority_weight_shifts_share_under_shortfall():
     # Shortfall: surplus 2, equal deficits of 2 each for B and C.
     classified = make_classified({0: {"A": (2.0, 0.0), "B": (0.0, 2.0), "C": (0.0, 2.0)}})
-    plain = rule_based_allocate(classified)
+    plain = rule_based_allocate(classified, transfer_efficiency=1.0)
     assert plain.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(1.0)
     assert plain.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(1.0)
 
-    weighted = rule_based_allocate(classified, priority_weights={"B": 3.0})
+    weighted = rule_based_allocate(classified, priority_weights={"B": 3.0}, transfer_efficiency=1.0)
     # B now claims a larger share of the same cleared(t) = 2.0 total.
     assert weighted.loc[(0, "B"), "p2p_received_kw"] > weighted.loc[(0, "C"), "p2p_received_kw"]
     total = weighted.loc[(0, "B"), "p2p_received_kw"] + weighted.loc[(0, "C"), "p2p_received_kw"]
@@ -211,9 +266,100 @@ def test_mixed_prosumer_consumer_community_trades():
     community = Community(configs)
     result = community.simulate(n_steps, dt_h, pv_source="synthetic")
     classified = classify_surplus_deficit(result.per_household)
-    allocated = rule_based_allocate(classified)
+    allocated = rule_based_allocate(classified, transfer_efficiency=1.0)
     assert allocated["p2p_given_kw"].sum() > 0
     # And the pool invariant still holds across a realistic community.
     given = allocated["p2p_given_kw"].groupby(level="step").sum()
     received = allocated["p2p_received_kw"].groupby(level="step").sum()
     np.testing.assert_allclose(given.to_numpy(), received.to_numpy(), atol=1e-9)
+
+
+# --- Sub-component 3: settlement execution ------------------------------
+
+
+def settled_mixed_community(eta=1.0, grid_schedule=None, n_steps=48, dt_h=0.5):
+    configs = [make_household_config(n, c) for n, c in
+               [("A", "pv_heavy"), ("B", "battery_heavy"), ("C", "daytime_worker"),
+                ("D", "consumer_no_pv"), ("E", "consumer_small_pv")]]
+    community = Community(configs)
+    result = community.simulate(n_steps, dt_h, pv_source="synthetic",
+                                grid_schedule=grid_schedule)
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified, transfer_efficiency=eta)
+    return settle(result.per_household, allocated), result, allocated
+
+
+def test_settlement_preserves_energy_balance():
+    settled, _, _ = settled_mixed_community(eta=1.0)
+    imbalance = check_settled_conservation(settled)
+    assert imbalance.abs().max() < 1e-9
+
+
+def test_settlement_preserves_energy_balance_with_losses():
+    settled, _, _ = settled_mixed_community(eta=0.9)
+    imbalance = check_settled_conservation(settled)
+    assert imbalance.abs().max() < 1e-9
+
+
+def test_settlement_reduces_grid_import_and_export():
+    settled, raw, allocated = settled_mixed_community(eta=1.0)
+    total_import_before = sum(df["p_grid_import"].sum() for df in raw.per_household.values())
+    total_import_after = sum(df["p_grid_import"].sum() for df in settled.values())
+    total_export_before = sum(df["p_grid_export"].sum() for df in raw.per_household.values())
+    total_export_after = sum(df["p_grid_export"].sum() for df in settled.values())
+    assert total_import_after < total_import_before
+    assert total_export_after < total_export_before
+
+
+def test_settlement_never_produces_negative_flows():
+    settled, _, _ = settled_mixed_community(eta=0.95)
+    for df in settled.values():
+        for col in ("p_grid_import", "p_grid_export", "p_unmet", "p_pv_curtailed"):
+            assert (df[col] >= -1e-12).all(), f"{col} went negative"
+
+
+def test_transfer_loss_is_zero_when_lossless():
+    settled, _, _ = settled_mixed_community(eta=1.0)
+    assert transfer_loss_kw(settled).abs().max() < 1e-9
+
+
+def test_transfer_loss_matches_efficiency():
+    eta = 0.9
+    settled, _, _ = settled_mixed_community(eta=eta)
+    given = sum(df["p2p_given_kw"].sum() for df in settled.values())
+    loss = transfer_loss_kw(settled).sum()
+    assert given > 0
+    assert loss == pytest.approx((1 - eta) * given)
+
+
+def test_settlement_during_outage_reduces_unmet_and_curtailment():
+    """The load-shedding case: with the grid down there is no import or
+    export to adjust, so settlement has to act on unmet demand and
+    curtailed PV instead."""
+    n_steps, dt_h = 48, 0.5
+    grid_down = np.zeros(n_steps, dtype=bool)
+    settled, raw, _ = settled_mixed_community(eta=1.0, grid_schedule=grid_down)
+
+    unmet_before = sum(df["p_unmet"].sum() for df in raw.per_household.values())
+    unmet_after = sum(df["p_unmet"].sum() for df in settled.values())
+    curtailed_before = sum(df["p_pv_curtailed"].sum() for df in raw.per_household.values())
+    curtailed_after = sum(df["p_pv_curtailed"].sum() for df in settled.values())
+
+    assert unmet_after < unmet_before, "sharing should cover some unmet demand during an outage"
+    assert curtailed_after < curtailed_before, "sharing should put curtailed PV to use"
+    # Grid columns stay untouched at zero - nothing to adjust there.
+    for df in settled.values():
+        assert (df["p_grid_import"] == 0).all()
+        assert (df["p_grid_export"] == 0).all()
+    assert check_settled_conservation(settled).abs().max() < 1e-9
+
+
+def test_settlement_is_a_copy_not_a_mutation():
+    """settle() must not modify the caller's simulation output in place -
+    the Phase 3 baseline comparison depends on the unsettled run staying
+    intact."""
+    _, raw, allocated = settled_mixed_community(eta=1.0)
+    before = {name: df.copy() for name, df in raw.per_household.items()}
+    settle(raw.per_household, allocated)
+    for name, df in raw.per_household.items():
+        pd.testing.assert_frame_equal(df, before[name])
