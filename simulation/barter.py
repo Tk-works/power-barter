@@ -64,6 +64,8 @@ Nash equilibrium, out of scope for a rule-based tier.
 import numpy as np
 import pandas as pd
 
+from simulation.community import CommunityResult, AGGREGATE_COLUMNS
+
 # Round-trip efficiency of moving energy from one household to another over
 # the local DC link: bidirectional DC-DC converter efficiency (real COTS
 # units sit around 92-96%) plus cable losses. Sharing is not free, and this
@@ -323,6 +325,22 @@ def check_settled_conservation(settled: dict) -> pd.Series:
         diff = lhs - rhs
         imbalance = diff if imbalance is None else imbalance + diff
     return imbalance
+
+
+def settled_to_community_result(settled: dict) -> CommunityResult:
+    """
+    Wrap settle()'s output the same way Community.simulate() wraps its own -
+    a CommunityResult with a summed `aggregate` frame - so metrics.py's
+    community_metrics() and every other consumer works on a barter-settled
+    community identically to a no-sharing one. Same AGGREGATE_COLUMNS as
+    community.py, plus the two p2p columns (relevant at community level too:
+    total given/received is the pool's own turnover for that step).
+    """
+    names = list(settled)
+    agg = sum(settled[name][AGGREGATE_COLUMNS] for name in names)
+    agg["p2p_given_kw"] = sum(settled[name]["p2p_given_kw"] for name in names)
+    agg["p2p_received_kw"] = sum(settled[name]["p2p_received_kw"] for name in names)
+    return CommunityResult(per_household=settled, aggregate=agg)
 
 
 def transfer_loss_kw(settled: dict) -> pd.Series:
