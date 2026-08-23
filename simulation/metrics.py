@@ -91,6 +91,37 @@ def household_cost(df: pd.DataFrame, dt_h: float,
     return imp * import_tariff - exp * export_tariff
 
 
+# NERSA-approved Cost of Unserved Energy - the regulator's own figure for
+# valuing the marginal benefit of avoiding an outage, used here as Phase 5's
+# Value of Lost Load. Chosen over Nova Economics' R9.53/kWh economy-wide
+# average cost of load shedding (2020, commissioned by Eskom): that figure
+# is a retrospective GDP-loss average dominated by industrial/manufacturing
+# impact, which doesn't reflect what a household loses from a dark evening,
+# whereas NERSA's CoUE is the regulator's number for exactly this kind of
+# reliability-value trade-off. ~22x the retail import tariff, consistent
+# with the general pattern in VoLL literature internationally (lost load is
+# always priced well above the commodity itself).
+DEFAULT_VOLL_R_PER_KWH = 91.72
+
+
+def household_cost_with_voll(df: pd.DataFrame, dt_h: float,
+                              import_tariff: float = CT_DOMESTIC_IMPORT_TARIFF_R_PER_KWH,
+                              export_tariff: float = DEFAULT_EXPORT_TARIFF_R_PER_KWH,
+                              voll: float = DEFAULT_VOLL_R_PER_KWH) -> float:
+    """
+    household_cost() plus a monetary penalty for unmet demand. Used by
+    Phase 5's optimisation engine (simulation/optimization.py) so that
+    "community cost" is something the allocation split can actually affect
+    even during a grid outage, where household_cost() alone is blind to
+    unmet demand (no import happened, so nothing was billed for it) despite
+    that being the whole point of the load-shedding scenario. Not used by
+    Phase 3/4's reported cost metrics - those stay as plain Rand billing,
+    since VoLL is specifically a planning/optimisation construct, not a real
+    bill a household receives.
+    """
+    return household_cost(df, dt_h, import_tariff, export_tariff) + unmet_demand_kwh(df, dt_h) * voll
+
+
 def jains_fairness_index(values) -> float:
     """
     1.0 = perfectly equal; 1/n = maximally unequal (one household bears
