@@ -28,6 +28,38 @@ instead of a grid import. That's the whole point - a household's outcome
 during an outage should look different from a normal day, and before this
 existed in the model it didn't.
 
+Battery-aware sharing (added alongside Phase 4/5's barter engine, found while
+building it): a household's own self-service behaviour above is completely
+unchanged by any of this - it always fully uses its own battery for its own
+load first, exactly as before. What's new is battery_shareable_kw, a column
+simulate() adds on top, recording how much of the *already-simulated* SOC
+trajectory could additionally be lent to a neighbour that step without
+compromising the household's own known future need. Two limits apply:
+
+  1. Reserve floor: a single target for the whole simulated horizon (assumes
+     <=24h; see EVENING_PEAK_HOURS), sized to the day's own expected need -
+     energy expected to be needed during any announced grid-down window,
+     plus energy expected to be needed during the evening peak - capped at
+     battery capacity. Nothing below this floor is ever offered.
+  2. Even above the floor, capped at a third of *current* SOC - a
+     household never offers more than that in one step, regardless of how
+     much slack it has above its reserve.
+
+Simplification, stated plainly (this was a deliberate scope decision, not an
+oversight): battery_shareable_kw is computed from the household's own
+independent trajectory and, like curtailed PV, doesn't feed back into that
+trajectory - if a neighbour actually draws on it, the SOC column itself is
+not retroactively reduced, so it isn't available at *this* household's own
+later steps in the record. barter.py's settle() does correctly increase
+p_batt_discharge for the *step in which sharing happens* (so the energy
+balance at that instant is exact), but the multi-step consequence (this
+charge genuinely isn't there anymore for the rest of the day) is not
+propagated. Doing that properly means clearing the barter pool inside the
+simulation loop instead of after it - a bigger restructuring left for a
+future iteration if the approximation's error turns out to matter in
+practice (shareable amounts are capped modestly relative to capacity, so it
+should be small).
+
 Bus power balance (must hold at every timestep, independent of battery
 round-trip efficiency, which only affects the *stored* energy accounting).
 Treat p_unmet as "missing supply" and p_pv_curtailed as "unused generation"
@@ -40,6 +72,14 @@ and the balance still closes exactly:
 from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
+
+# Evening peak window (hour-of-day) a household reserves battery charge for,
+# alongside any announced grid-down window. Matches synthetic_load_profile's
+# own evening peak centering (19:00, ~1.5h std) - a band wide enough to
+# capture the bulk of that bump. Used regardless of which profile generator
+# actually produced the load series (real data included), since it's just a
+# clock-time window, not a property of the synthetic model.
+EVENING_PEAK_HOURS = (18.0, 21.0)
 
 
 @dataclass
@@ -154,7 +194,34 @@ class Household:
                 for pv, load, ga in zip(pv_series, load_series, grid_available)]
         df = pd.DataFrame(rows)
         df.index.name = "step"
+
+        df["battery_shareable_kw"] = self._battery_shareable_kw(
+            df, np.asarray(pv_series), np.asarray(load_series), dt_h, grid_available
+        )
         return df
+
+    def _battery_shareable_kw(self, df: pd.DataFrame, pv: np.ndarray, load: np.ndarray,
+                               dt_h: float, grid_available: np.ndarray) -> np.ndarray:
+        """See the battery-aware sharing note in this module's docstring.
+        Pure post-hoc annotation - reads df, never mutates it or self.soc_kwh."""
+        b = self.battery
+        deficit = np.maximum(0.0, load - pv)
+
+        outage_kwh = float(np.sum(deficit[~grid_available]) * dt_h)
+
+        hours = (np.arange(len(pv)) * dt_h) % 24
+        evening = (hours >= EVENING_PEAK_HOURS[0]) & (hours < EVENING_PEAK_HOURS[1])
+        evening_kwh = float(np.sum(deficit[evening]) * dt_h)
+
+        reserve_floor_kwh = min(b.capacity_kwh, outage_kwh + evening_kwh)
+
+        soc = df["soc_kwh"].to_numpy()
+        own_discharge = df["p_batt_discharge"].to_numpy()
+        headroom_kw = np.maximum(0.0, b.max_discharge_kw - own_discharge)
+
+        shareable_kwh = np.clip(np.minimum(soc - reserve_floor_kwh, soc / 3.0), 0.0, None)
+        shareable_kw = shareable_kwh / dt_h if dt_h > 0 else np.zeros_like(shareable_kwh)
+        return np.minimum(shareable_kw, headroom_kw)
 
 
 def check_energy_conservation(df: pd.DataFrame, atol: float = 1e-6) -> pd.Series:

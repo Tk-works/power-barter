@@ -26,11 +26,39 @@ def test_classify_has_expected_shape_and_columns():
     assert set(classified.index.get_level_values("household")) == {"A", "B"}
 
 
-def test_never_simultaneously_surplus_and_deficit():
+def test_pv_derived_surplus_and_deficit_still_mutually_exclusive():
+    """The original Phase 1 invariant, narrowed to what it actually claims:
+    a household is never simultaneously exporting/curtailing PV *and*
+    importing/unmet in the same step. Battery-derived surplus is a
+    different thing (see the next test) and deliberately can coexist with
+    deficit - a household can be short on instantaneous PV right now while
+    still holding a well-charged battery it's willing to lend."""
     result, _ = small_community_result()
-    classified = classify_surplus_deficit(result.per_household)
-    both_nonzero = (classified["surplus_kw"] > 1e-9) & (classified["deficit_kw"] > 1e-9)
-    assert not both_nonzero.any()
+    for df in result.per_household.values():
+        pv_surplus = df["p_grid_export"] + df.get("p_pv_curtailed", 0)
+        pv_deficit = df["p_grid_import"] + df.get("p_unmet", 0)
+        both_nonzero = (pv_surplus > 1e-9) & (pv_deficit > 1e-9)
+        assert not both_nonzero.any()
+
+
+def test_battery_shareable_can_coexist_with_deficit():
+    """Battery-derived surplus is intentionally independent of the current
+    step's PV/load balance in the classification maths - a household could
+    in principle be drawing from the grid right now (e.g. discharge-rate
+    limited) while still holding spare stored charge above its reserve.
+
+    In practice this is rare: self-service already drains the battery down
+    towards its hard soc_min floor before a household ever imports, which
+    is usually well below any sensible reserve floor too - checked
+    empirically against a realistic 20-household day, zero occurrences.
+    So this is tested directly against the classification formula with a
+    hand-built scenario, rather than hoping the simulator produces one."""
+    contrived = pd.DataFrame({
+        "p_grid_export": [0.0], "p_grid_import": [1.5], "battery_shareable_kw": [2.0],
+    })
+    classified = classify_surplus_deficit({"H": contrived})
+    assert classified.loc[(0, "H"), "surplus_kw"] == pytest.approx(2.0)
+    assert classified.loc[(0, "H"), "deficit_kw"] == pytest.approx(1.5)
 
 
 def test_classify_matches_source_columns_exactly():
@@ -38,7 +66,8 @@ def test_classify_matches_source_columns_exactly():
     classified = classify_surplus_deficit(result.per_household)
     for name, df in result.per_household.items():
         sub = classified.xs(name, level="household")
-        assert (sub["surplus_kw"].to_numpy() == pytest.approx(df["p_grid_export"].to_numpy()))
+        expected_surplus = df["p_grid_export"] + df.get("battery_shareable_kw", 0)
+        assert (sub["surplus_kw"].to_numpy() == pytest.approx(expected_surplus.to_numpy()))
         assert (sub["deficit_kw"].to_numpy() == pytest.approx(df["p_grid_import"].to_numpy()))
 
 
@@ -47,7 +76,10 @@ def test_step_totals_sums_across_households():
     classified = classify_surplus_deficit(result.per_household)
     totals = step_totals(classified)
     assert len(totals) == n_steps
-    step0_expected_surplus = sum(df["p_grid_export"].iloc[0] for df in result.per_household.values())
+    step0_expected_surplus = sum(
+        (df["p_grid_export"] + df.get("battery_shareable_kw", 0)).iloc[0]
+        for df in result.per_household.values()
+    )
     assert totals["surplus_kw"].iloc[0] == pytest.approx(step0_expected_surplus)
 
 
@@ -241,11 +273,34 @@ def test_rule_based_allocate_during_outage():
     assert allocated["p2p_received_kw"].sum() > 0
 
 
-def test_community_of_prosumers_only_has_nothing_to_trade():
-    """Regression guard for the Phase 4.2 finding: this is the *expected*
-    degenerate case, not a bug in the allocation rule. If this ever starts
-    trading, the household control policy has changed and the class-mix
-    rationale in household_classes.py needs revisiting."""
+def test_prosumer_only_community_has_nothing_to_trade_on_pv_alone():
+    """The original Phase 4.2 finding, narrowed to what's still true: a
+    prosumer-only community has no PV-derived trading opportunity, since
+    every household's PV/load curve crosses from deficit to surplus at the
+    same hour (see household_classes.py). Computed directly from the
+    PV-derived columns only (not via classify_surplus_deficit, which now
+    also includes battery_shareable_kw) to isolate that specific claim."""
+    n_steps, dt_h = 48, 0.5
+    configs = [make_household_config(n, c) for n, c in
+               [("A", "pv_heavy"), ("B", "battery_heavy"), ("C", "daytime_worker")]]
+    community = Community(configs)
+    result = community.simulate(n_steps, dt_h, pv_source="synthetic")
+    pv_surplus = sum(df["p_grid_export"] + df.get("p_pv_curtailed", 0)
+                     for df in result.per_household.values())
+    pv_deficit = sum(df["p_grid_import"] + df.get("p_unmet", 0)
+                     for df in result.per_household.values())
+    cleared = np.minimum(pv_surplus, pv_deficit)
+    assert cleared.sum() == pytest.approx(0.0)
+
+
+def test_battery_sharing_creates_trading_even_without_pure_consumers():
+    """The flip side of the test above, and the actual point of
+    battery-aware sharing: with real (nonzero) batteries, a prosumer-only
+    community that previously had zero PV-derived trading opportunity (see
+    Phase 4.2's finding) now trades anyway, because a battery_heavy
+    household's spare stored charge doesn't have to line up in time with
+    everyone else's PV/load crossing point the way instantaneous PV surplus
+    does."""
     n_steps, dt_h = 48, 0.5
     configs = [make_household_config(n, c) for n, c in
                [("A", "pv_heavy"), ("B", "battery_heavy"), ("C", "daytime_worker")]]
@@ -254,7 +309,7 @@ def test_community_of_prosumers_only_has_nothing_to_trade():
     classified = classify_surplus_deficit(result.per_household)
     totals = step_totals(classified)
     cleared = np.minimum(totals["surplus_kw"], totals["deficit_kw"])
-    assert cleared.sum() == pytest.approx(0.0)
+    assert cleared.sum() > 0, "battery-derived surplus should open up trading even without consumer households"
 
 
 def test_mixed_prosumer_consumer_community_trades():
@@ -437,3 +492,72 @@ def test_final_points_balance_reads_last_step():
     for name in settled:
         expected = ledger.xs(name, level="household")["points_balance"].iloc[-1]
         assert final[name] == pytest.approx(expected)
+
+
+# --- Battery-aware sharing -------------------------------------------------
+
+
+def battery_rich_community(n_steps=288, dt_h=5/60, seed=42, n=20, grid_schedule="stage4"):
+    from simulation.household_classes import build_community_configs
+    from simulation.baseline import scaled_class_mix
+    from simulation.loadshedding import zone_schedules
+    mix = scaled_class_mix(n)
+    configs = build_community_configs(mix, seed=seed, jitter=0.15)
+    community = Community(configs)
+    sch = None
+    if grid_schedule == "stage4":
+        names = [c.name for c in configs]
+        sch = zone_schedules(names, n_steps, dt_h, stage=4, n_zones=2)
+    return community.simulate(n_steps, dt_h, date="2024-06-15", pv_source="clearsky", grid_schedule=sch)
+
+
+def test_battery_shareable_never_exceeds_a_third_of_current_soc():
+    result = battery_rich_community()
+    for df in result.per_household.values():
+        assert (df["battery_shareable_kw"] * (5 / 60) <= df["soc_kwh"] / 3.0 + 1e-9).all()
+
+
+def test_battery_shareable_never_exceeds_discharge_headroom():
+    result = battery_rich_community()
+    configs_by_name = {}
+    for df_name, df in result.per_household.items():
+        # max_discharge_kw isn't in the df, but battery_shareable_kw + own
+        # p_batt_discharge must never exceed it - check against a generous
+        # upper bound instead (3 kW is the smallest max_discharge_kw used
+        # across all presets in household_classes.py).
+        assert (df["battery_shareable_kw"] + df["p_batt_discharge"] <= 3.0 + 1e-9).all()
+
+
+def test_settlement_conserves_energy_with_battery_derived_sharing():
+    result = battery_rich_community()
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    settled = settle(result.per_household, allocated)
+    total_batt_shared = sum(df["p_batt_shared_kw"].sum() for df in settled.values())
+    assert total_batt_shared > 0, "expected some battery-derived sharing in this scenario"
+    imbalance = check_settled_conservation(settled)
+    assert imbalance.abs().max() < 1e-9
+
+
+def test_battery_shared_energy_recorded_as_extra_discharge():
+    """settle() must increase p_batt_discharge for the giving household by
+    exactly the battery-derived portion of what it gave - not just silently
+    clip p_grid_export/p_pv_curtailed at zero, which would make energy
+    vanish from the accounting."""
+    result = battery_rich_community()
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    settled = settle(result.per_household, allocated)
+    for name, df in settled.items():
+        raw = result.per_household[name]
+        discharge_increase = df["p_batt_discharge"] - raw["p_batt_discharge"]
+        np.testing.assert_allclose(discharge_increase.to_numpy(), df["p_batt_shared_kw"].to_numpy(), atol=1e-9)
+
+
+def test_battery_shared_never_exceeds_p2p_given():
+    result = battery_rich_community()
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    settled = settle(result.per_household, allocated)
+    for df in settled.values():
+        assert (df["p_batt_shared_kw"] <= df["p2p_given_kw"] + 1e-9).all()

@@ -81,7 +81,7 @@ def classify_surplus_deficit(per_household: dict) -> pd.DataFrame:
     outcome into what it has available to share with neighbours (surplus_kw)
     vs. what it needs covered (deficit_kw).
 
-    surplus_kw = p_grid_export + p_pv_curtailed
+    surplus_kw = p_grid_export + p_pv_curtailed + battery_shareable_kw
     deficit_kw = p_grid_import + p_unmet
 
     Curtailed PV and unmet demand are included deliberately, not just grid
@@ -91,9 +91,18 @@ def classify_surplus_deficit(per_household: dict) -> pd.DataFrame:
     take it - if this only looked at p_grid_export/p_grid_import, the barter
     engine would go blind at precisely the moment sharing matters most. Under
     the Phase 1 control policy a household is never simultaneously in
-    surplus and deficit in the same step, so exactly one of the two columns
-    is nonzero per (household, step) - the other is either zero or both are
-    zero (nothing happened that step).
+    surplus and deficit in the same step, so p_grid_export/p_pv_curtailed and
+    p_grid_import/p_unmet are never both nonzero.
+
+    battery_shareable_kw (see households.py) is a genuinely separate source,
+    not just more of the same: it's energy a household is choosing to lend
+    from its own battery, above its own reserve, capped at a third of
+    current charge - not an involuntary surplus like curtailed PV. It's
+    additive here because nothing about *classifying* surplus needs to
+    distinguish the two sources; settle() is what has to tell them apart,
+    since drawing on a battery has a different bookkeeping consequence
+    (increases p_batt_discharge) than drawing on curtailed PV (reduces
+    p_pv_curtailed) - see settle()'s docstring.
 
     Returns a long-format DataFrame indexed by (step, household) with
     columns surplus_kw, deficit_kw - the input to the allocation rule
@@ -101,7 +110,7 @@ def classify_surplus_deficit(per_household: dict) -> pd.DataFrame:
     """
     frames = []
     for name, df in per_household.items():
-        surplus = df["p_grid_export"] + df.get("p_pv_curtailed", 0)
+        surplus = df["p_grid_export"] + df.get("p_pv_curtailed", 0) + df.get("battery_shareable_kw", 0)
         deficit = df["p_grid_import"] + df.get("p_unmet", 0)
         frames.append(pd.DataFrame({
             "household": name,
@@ -238,11 +247,19 @@ def settle(per_household: dict, allocated: pd.DataFrame) -> dict:
     Mechanically: energy a household *received* displaces what it would
     otherwise have taken from the grid (p_grid_import), or - if its grid was
     down that step - reduces what it simply had to go without (p_unmet).
-    Energy a household *gave* is no longer available to export
-    (p_grid_export), or, during an outage, is no longer wasted
-    (p_pv_curtailed). There's never any ambiguity about which column to
-    reduce: a household either has a grid connection that step (import, no
-    unmet) or doesn't (unmet, no import), never both.
+    Energy a household *gave* comes from two possible sources, drawn in this
+    order: first whatever was otherwise going to be exported or wasted
+    (p_grid_export / p_pv_curtailed - "free" in the sense that it would have
+    gone unused by the household either way), and only once that's used up,
+    the household's own battery_shareable_kw (see households.py). The
+    battery portion is recorded as an increase to p_batt_discharge (a
+    household discharging its battery specifically to help a neighbour is a
+    real, additional discharge event, distinct from p_batt_charge/discharge
+    already used for its own load) and separately in p_batt_shared_kw, so
+    it's visible how much of any given step's sharing came from batteries
+    vs. instantaneous PV. There's never any ambiguity about which grid
+    column to reduce: a household either has a grid connection that step
+    (import, no unmet) or doesn't (unmet, no import), never both.
 
     Sharing works during a grid outage. This assumes the households are
     joined by a local DC interconnect they own, independent of the utility
@@ -265,6 +282,14 @@ def settle(per_household: dict, allocated: pd.DataFrame) -> dict:
     pool inside each timestep so households can bank what they receive, is
     a natural thing for Phase 5 to do differently.
 
+    The same ex-post limitation applies, deliberately, to battery-derived
+    giving: p_batt_discharge is increased for the step in which sharing
+    happens (so that step's own bus balance is exact - see
+    check_settled_conservation), but soc_kwh itself is not retroactively
+    reduced, so this household's *own* later steps in the record still see
+    the SOC as if the battery had never lent anything. See the longer note
+    on this in households.py's module docstring.
+
     Returns a new {name: DataFrame} dict with the same columns as the input
     plus p2p_given_kw / p2p_received_kw, so metrics.py and every downstream
     consumer work on it unchanged - that's what makes the Phase 4 vs.
@@ -284,10 +309,20 @@ def settle(per_household: dict, allocated: pd.DataFrame) -> dict:
         if "p_unmet" in out:
             out["p_unmet"] = np.where(grid_up, out["p_unmet"], out["p_unmet"] - received)
 
-        # Givers: displace export when connected, curtailment when not.
-        out["p_grid_export"] = np.where(grid_up, out["p_grid_export"] - given, out["p_grid_export"])
+        # Givers: draw down PV-derived surplus first (otherwise wasted either
+        # way), then whatever's left comes from the battery.
+        pv_surplus = np.where(grid_up, out["p_grid_export"].to_numpy(),
+                              out["p_pv_curtailed"].to_numpy() if "p_pv_curtailed" in out
+                              else np.zeros(len(out)))
+        given_from_pv = np.minimum(given, pv_surplus)
+        given_from_battery = given - given_from_pv
+
+        out["p_grid_export"] = np.where(grid_up, out["p_grid_export"] - given_from_pv, out["p_grid_export"])
         if "p_pv_curtailed" in out:
-            out["p_pv_curtailed"] = np.where(grid_up, out["p_pv_curtailed"], out["p_pv_curtailed"] - given)
+            out["p_pv_curtailed"] = np.where(grid_up, out["p_pv_curtailed"], out["p_pv_curtailed"] - given_from_pv)
+        if "p_batt_discharge" in out:
+            out["p_batt_discharge"] = out["p_batt_discharge"] + given_from_battery
+        out["p_batt_shared_kw"] = given_from_battery
 
         # Guard against tiny negative residues from floating-point subtraction.
         for col in ("p_grid_import", "p_grid_export", "p_unmet", "p_pv_curtailed"):

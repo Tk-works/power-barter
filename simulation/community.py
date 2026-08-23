@@ -19,7 +19,8 @@ from simulation.household_classes import HouseholdConfig
 
 
 AGGREGATE_COLUMNS = ["p_pv", "p_load", "p_batt_charge", "p_batt_discharge",
-                     "p_grid_import", "p_grid_export", "p_pv_curtailed", "p_unmet"]
+                     "p_grid_import", "p_grid_export", "p_pv_curtailed", "p_unmet",
+                     "battery_shareable_kw"]
 
 
 @dataclass
