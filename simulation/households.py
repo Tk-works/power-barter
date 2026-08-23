@@ -6,18 +6,35 @@ power at the household's DC bus. AC/inverter conversion, real UPS behaviour,
 etc. are explicitly out of scope (see PROJECT_STRUCTURE.md, section 2).
 
 Sign convention (all powers in kW, all energies in kWh):
-    p_pv              >= 0   generation
-    p_load             >= 0   demand
+    p_pv              >= 0   generation available (before any curtailment)
+    p_load             >= 0   demand wanted (before any unmet shortfall)
     p_batt_charge      >= 0   power flowing INTO the battery
     p_batt_discharge   >= 0   power flowing OUT of the battery
-    p_grid_import      >= 0   power drawn from the grid
-    p_grid_export      >= 0   power pushed to the grid
+    p_grid_import      >= 0   power drawn from the grid (0 if grid unavailable)
+    p_grid_export      >= 0   power pushed to the grid (0 if grid unavailable)
+    p_pv_curtailed     >= 0   available PV that couldn't be used (grid down,
+                              battery full - see grid-availability, below)
+    p_unmet            >= 0   demand that couldn't be covered (grid down,
+                              battery empty - a household experiencing an
+                              outage/blackout despite wanting p_load)
+
+Grid availability: step()/simulate() take an optional grid_available flag
+(default True, i.e. unchanged Phase 1-3 behaviour). This exists specifically
+to model load shedding - see simulation/loadshedding.py. When the grid is
+unavailable, the battery still operates exactly as before, but whatever the
+battery alone can't absorb or supply no longer falls back to the grid: excess
+PV is curtailed instead of exported, and unmet load is a real shortfall
+instead of a grid import. That's the whole point - a household's outcome
+during an outage should look different from a normal day, and before this
+existed in the model it didn't.
 
 Bus power balance (must hold at every timestep, independent of battery
-round-trip efficiency, which only affects the *stored* energy accounting):
+round-trip efficiency, which only affects the *stored* energy accounting).
+Treat p_unmet as "missing supply" and p_pv_curtailed as "unused generation"
+and the balance still closes exactly:
 
-    p_pv + p_grid_import + p_batt_discharge
-        == p_load + p_grid_export + p_batt_charge
+    p_pv + p_grid_import + p_batt_discharge + p_unmet
+        == p_load + p_grid_export + p_batt_charge + p_pv_curtailed
 """
 
 from dataclasses import dataclass, field
@@ -53,13 +70,15 @@ class Household:
         if self.soc_kwh is None:
             self.soc_kwh = self.battery.soc_init_frac * self.battery.capacity_kwh
 
-    def step(self, p_pv: float, p_load: float, dt_h: float) -> dict:
+    def step(self, p_pv: float, p_load: float, dt_h: float, grid_available: bool = True) -> dict:
         """
         Advance the household by one timestep.
 
         Control policy (Phase 1 baseline, no coordination with neighbours):
-        use the battery to self-buffer surplus/deficit first, fall back to
-        the grid for whatever the battery can't absorb or supply.
+        use the battery to self-buffer surplus/deficit first. Whatever's left
+        falls back to the grid - unless grid_available is False (load
+        shedding), in which case leftover surplus is curtailed and leftover
+        deficit goes unmet instead.
         """
         b = self.battery
         net = p_pv - p_load  # >0 surplus, <0 deficit
@@ -68,6 +87,8 @@ class Household:
         p_batt_discharge = 0.0
         p_grid_import = 0.0
         p_grid_export = 0.0
+        p_pv_curtailed = 0.0
+        p_unmet = 0.0
 
         if net >= 0:
             # Surplus: try to charge the battery first.
@@ -76,7 +97,12 @@ class Household:
             p_batt_charge = min(net, b.max_charge_kw, max_charge_by_soc)
             p_batt_charge = max(0.0, p_batt_charge)
             self.soc_kwh += p_batt_charge * b.eta_charge * dt_h
-            p_grid_export = net - p_batt_charge
+
+            remaining_surplus = net - p_batt_charge
+            if grid_available:
+                p_grid_export = remaining_surplus
+            else:
+                p_pv_curtailed = remaining_surplus  # nowhere for it to go - wasted
         else:
             # Deficit: try to discharge the battery first.
             deficit = -net
@@ -85,7 +111,12 @@ class Household:
             p_batt_discharge = min(deficit, b.max_discharge_kw, max_discharge_by_soc)
             p_batt_discharge = max(0.0, p_batt_discharge)
             self.soc_kwh -= (p_batt_discharge / b.eta_discharge) * dt_h
-            p_grid_import = deficit - p_batt_discharge
+
+            remaining_deficit = deficit - p_batt_discharge
+            if grid_available:
+                p_grid_import = remaining_deficit
+            else:
+                p_unmet = remaining_deficit  # blackout - battery and grid both can't cover it
 
         # Clamp tiny floating point drift.
         self.soc_kwh = min(max(self.soc_kwh, b.soc_min_kwh - 1e-9), b.soc_max_kwh + 1e-9)
@@ -98,14 +129,29 @@ class Household:
             "p_batt_discharge": p_batt_discharge,
             "p_grid_import": p_grid_import,
             "p_grid_export": p_grid_export,
+            "p_pv_curtailed": p_pv_curtailed,
+            "p_unmet": p_unmet,
+            "grid_available": grid_available,
             "soc_kwh": self.soc_kwh,
             "soc_frac": self.soc_kwh / b.capacity_kwh,
         }
 
-    def simulate(self, pv_series: np.ndarray, load_series: np.ndarray, dt_h: float) -> pd.DataFrame:
-        """Run the household through a full PV/load time series."""
+    def simulate(self, pv_series: np.ndarray, load_series: np.ndarray, dt_h: float,
+                 grid_available=None) -> pd.DataFrame:
+        """
+        Run the household through a full PV/load time series.
+
+        grid_available: None (default - grid always available, unchanged
+        Phase 1-3 behaviour) or a boolean array the same length as
+        pv_series/load_series (see loadshedding.loadshedding_schedule).
+        """
         assert len(pv_series) == len(load_series), "PV and load series must be the same length"
-        rows = [self.step(pv, load, dt_h) for pv, load in zip(pv_series, load_series)]
+        if grid_available is None:
+            grid_available = np.ones(len(pv_series), dtype=bool)
+        assert len(grid_available) == len(pv_series), "grid_available must match the series length"
+
+        rows = [self.step(pv, load, dt_h, ga)
+                for pv, load, ga in zip(pv_series, load_series, grid_available)]
         df = pd.DataFrame(rows)
         df.index.name = "step"
         return df
@@ -114,12 +160,14 @@ class Household:
 def check_energy_conservation(df: pd.DataFrame, atol: float = 1e-6) -> pd.Series:
     """
     Returns the per-timestep bus power imbalance:
-        (in) p_pv + p_grid_import + p_batt_discharge
-        - (out) p_load + p_grid_export + p_batt_charge
-    Should be ~0 at every step. Raises if any step exceeds atol.
+        (in) p_pv + p_grid_import + p_batt_discharge + p_unmet
+        - (out) p_load + p_grid_export + p_batt_charge + p_pv_curtailed
+    Should be ~0 at every step. Raises if any step exceeds atol. Uses .get()
+    with a 0 default for p_pv_curtailed/p_unmet so this also works on older
+    DataFrames that predate load-shedding support.
     """
-    lhs = df["p_pv"] + df["p_grid_import"] + df["p_batt_discharge"]
-    rhs = df["p_load"] + df["p_grid_export"] + df["p_batt_charge"]
+    lhs = df["p_pv"] + df["p_grid_import"] + df["p_batt_discharge"] + df.get("p_unmet", 0)
+    rhs = df["p_load"] + df["p_grid_export"] + df["p_batt_charge"] + df.get("p_pv_curtailed", 0)
     imbalance = lhs - rhs
     bad = imbalance.abs() > atol
     if bad.any():

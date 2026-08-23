@@ -5,6 +5,7 @@ import pytest
 from simulation.metrics import (
     energy_kwh, grid_import_kwh, grid_export_kwh, pv_self_consumption_frac,
     household_cost, jains_fairness_index, gini_coefficient, community_metrics,
+    unmet_demand_kwh, curtailed_pv_kwh, service_level_frac,
 )
 from simulation.community import Community
 from simulation.household_classes import make_household_config
@@ -12,10 +13,14 @@ from simulation.household_classes import make_household_config
 DT_H = 1.0
 
 
-def make_df(p_pv, p_grid_import, p_grid_export):
+def make_df(p_pv, p_grid_import, p_grid_export, p_load=0.0, p_unmet=0.0, p_pv_curtailed=0.0):
+    n = len(p_pv)
     return pd.DataFrame({
         "p_pv": p_pv, "p_grid_import": p_grid_import, "p_grid_export": p_grid_export,
-        "p_load": 0.0, "p_batt_charge": 0.0, "p_batt_discharge": 0.0,
+        "p_load": [p_load] * n if not hasattr(p_load, "__len__") else p_load,
+        "p_batt_charge": 0.0, "p_batt_discharge": 0.0,
+        "p_unmet": [p_unmet] * n if not hasattr(p_unmet, "__len__") else p_unmet,
+        "p_pv_curtailed": [p_pv_curtailed] * n if not hasattr(p_pv_curtailed, "__len__") else p_pv_curtailed,
     })
 
 
@@ -74,6 +79,31 @@ def test_gini_coefficient_perfectly_equal_is_zero():
 
 def test_gini_coefficient_fully_concentrated_matches_n_minus_1_over_n():
     assert gini_coefficient([0, 0, 0, 4]) == pytest.approx(3 / 4)
+
+
+def test_unmet_demand_kwh():
+    df = make_df(p_pv=[0, 0], p_grid_import=[0, 0], p_grid_export=[0, 0], p_unmet=[1.5, 0.5])
+    assert unmet_demand_kwh(df, DT_H) == pytest.approx(2.0)
+
+
+def test_curtailed_pv_kwh():
+    df = make_df(p_pv=[3, 3], p_grid_import=[0, 0], p_grid_export=[0, 0], p_pv_curtailed=[1.0, 2.0])
+    assert curtailed_pv_kwh(df, DT_H) == pytest.approx(3.0)
+
+
+def test_service_level_full_when_no_unmet():
+    df = make_df(p_pv=[0, 0], p_grid_import=[1, 1], p_grid_export=[0, 0], p_load=[1, 1])
+    assert service_level_frac(df, DT_H) == pytest.approx(1.0)
+
+
+def test_service_level_drops_with_unmet_demand():
+    df = make_df(p_pv=[0, 0], p_grid_import=[0, 0], p_grid_export=[0, 0], p_load=[1, 1], p_unmet=[1, 1])
+    assert service_level_frac(df, DT_H) == pytest.approx(0.0)
+
+
+def test_service_level_zero_load_is_defined_as_full_service():
+    df = make_df(p_pv=[0, 0], p_grid_import=[0, 0], p_grid_export=[0, 0], p_load=[0, 0])
+    assert service_level_frac(df, DT_H) == 1.0
 
 
 def test_community_metrics_end_to_end_on_tiny_community():

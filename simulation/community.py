@@ -19,7 +19,7 @@ from simulation.household_classes import HouseholdConfig
 
 
 AGGREGATE_COLUMNS = ["p_pv", "p_load", "p_batt_charge", "p_batt_discharge",
-                     "p_grid_import", "p_grid_export"]
+                     "p_grid_import", "p_grid_export", "p_pv_curtailed", "p_unmet"]
 
 
 @dataclass
@@ -38,11 +38,17 @@ class Community:
         self.configs = configs
 
     def simulate(self, n_steps: int, dt_h: float, date: str = "2024-06-15",
-                 pv_source: str = "clearsky") -> CommunityResult:
+                 pv_source: str = "clearsky", grid_schedule=None) -> CommunityResult:
         """
         pv_source: "clearsky" uses pv_model.clearsky_pv_profile (real Cape Town
         lat/lon + date, seasonally correct). "synthetic" uses the cheap sine-bump
         placeholder instead - useful for fast unit tests that don't need pvlib.
+
+        grid_schedule: None (default - grid always available), a single
+        boolean array applied to every household, or a {household_name:
+        boolean array} dict for per-household/zone schedules (see
+        loadshedding.py - e.g. loadshedding.zone_schedules() for staggered
+        load-shedding blocks).
         """
         per_household = {}
         for cfg in self.configs:
@@ -63,8 +69,15 @@ class Community:
             else:
                 load = synthetic_load_profile(n_steps, dt_h, **cfg.load_params)
 
+            if grid_schedule is None:
+                ga = None
+            elif isinstance(grid_schedule, dict):
+                ga = grid_schedule.get(cfg.name)
+            else:
+                ga = grid_schedule
+
             hh = Household(name=cfg.name, battery=cfg.battery)
-            per_household[cfg.name] = hh.simulate(pv, load, dt_h)
+            per_household[cfg.name] = hh.simulate(pv, load, dt_h, grid_available=ga)
 
         aggregate = self._aggregate(per_household)
         return CommunityResult(per_household=per_household, aggregate=aggregate)
@@ -84,8 +97,8 @@ class Community:
 def check_community_conservation(result: CommunityResult, atol: float = 1e-6) -> pd.Series:
     """Bus power balance at the community level: sum of all households' imbalance ~ 0."""
     agg = result.aggregate
-    lhs = agg["p_pv"] + agg["p_grid_import"] + agg["p_batt_discharge"]
-    rhs = agg["p_load"] + agg["p_grid_export"] + agg["p_batt_charge"]
+    lhs = agg["p_pv"] + agg["p_grid_import"] + agg["p_batt_discharge"] + agg.get("p_unmet", 0)
+    rhs = agg["p_load"] + agg["p_grid_export"] + agg["p_batt_charge"] + agg.get("p_pv_curtailed", 0)
     imbalance = lhs - rhs
     bad = imbalance.abs() > atol
     if bad.any():

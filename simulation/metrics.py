@@ -56,6 +56,24 @@ def grid_export_kwh(df: pd.DataFrame, dt_h: float) -> float:
     return energy_kwh(df["p_grid_export"], dt_h)
 
 
+def unmet_demand_kwh(df: pd.DataFrame, dt_h: float) -> float:
+    """Load that couldn't be covered by battery or grid (blackout during an outage)."""
+    return energy_kwh(df.get("p_unmet", 0), dt_h)
+
+
+def curtailed_pv_kwh(df: pd.DataFrame, dt_h: float) -> float:
+    """Available PV generation that couldn't be used (grid down, battery full)."""
+    return energy_kwh(df.get("p_pv_curtailed", 0), dt_h)
+
+
+def service_level_frac(df: pd.DataFrame, dt_h: float) -> float:
+    """Fraction of wanted load actually served. 1.0 = no outages experienced."""
+    load = energy_kwh(df["p_load"], dt_h)
+    if load <= 0:
+        return 1.0
+    return 1 - unmet_demand_kwh(df, dt_h) / load
+
+
 def pv_self_consumption_frac(df: pd.DataFrame, dt_h: float) -> float:
     """Fraction of generated PV energy that was used on-site rather than exported."""
     pv = energy_kwh(df["p_pv"], dt_h)
@@ -123,12 +141,20 @@ def community_metrics(result, dt_h: float,
     }
     costs = list(per_household_cost.values())
 
+    per_household_unmet = {
+        name: unmet_demand_kwh(df, dt_h) for name, df in result.per_household.items()
+    }
+
     return {
         "grid_import_kwh": grid_import_kwh(agg, dt_h),
         "grid_export_kwh": grid_export_kwh(agg, dt_h),
         "pv_self_consumption_frac": pv_self_consumption_frac(agg, dt_h),
+        "unmet_demand_kwh": unmet_demand_kwh(agg, dt_h),
+        "curtailed_pv_kwh": curtailed_pv_kwh(agg, dt_h),
+        "service_level_frac": service_level_frac(agg, dt_h),
         "community_cost_r": sum(costs),
         "per_household_cost_r": per_household_cost,
+        "per_household_unmet_kwh": per_household_unmet,
         "fairness_jain": jains_fairness_index(costs),
         "fairness_gini": gini_coefficient(costs),
     }
