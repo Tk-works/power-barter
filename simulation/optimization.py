@@ -94,6 +94,73 @@ from simulation.metrics import (
 from simulation.barter import DEFAULT_TRANSFER_EFFICIENCY, _safe_ratio
 
 
+def benefit_scale(per_household: dict, classified: pd.DataFrame, dt_h: float,
+                   import_tariff: float = CT_DOMESTIC_IMPORT_TARIFF_R_PER_KWH,
+                   voll: float = DEFAULT_VOLL_R_PER_KWH,
+                   transfer_efficiency: float = DEFAULT_TRANSFER_EFFICIENCY) -> float:
+    """
+    Characteristic per-household benefit magnitude, in Rand, for this run.
+
+    Exists to make gamma dimensionless. In the raw objective
+
+        -sum(benefit) + gamma_raw * Var(cumulative benefit)
+
+    the first term is Rand and the second is Rand^2, so gamma_raw carries
+    units of 1/Rand - meaning "gamma = 0.02" has no transferable meaning on
+    its own, and its useful range shifts with community size, horizon length
+    and tariff. Empirically the whole efficiency/fairness transition for a
+    20-household day sat in gamma_raw in [0.003, 0.05], which is both awkward
+    to plot and impossible to interpret.
+
+    Dividing by a Rand-valued scale fixes the units: gamma_raw = gamma / S,
+    so the penalty term becomes gamma * Var/S, which is Rand like the first
+    term, and gamma itself is dimensionless. S here is the total value of all
+    energy the community could possibly deliver over the horizon, per
+    household:
+
+        S = sum_t [ deliverable(t) * dt_h * mean(value of a kWh to households
+                                                 in deficit at t) ] / N
+
+    i.e. the per-household Rand benefit if the mechanism cleared everything
+    it possibly could and shared it evenly - a natural yardstick for "how
+    much benefit is even on the table here". Computed in a cheap pre-pass
+    (no solver calls). With this scale the transition lands near gamma ~ 1
+    and, because S converges as the community grows (R25.6/R34.5/R39.0/R39.5
+    at N = 5/10/20/50), a given gamma means approximately the same trade-off
+    stance across community sizes - which is what makes a gamma sweep
+    comparable across the Phase 5.5 household counts at all.
+    """
+    households = list(per_household)
+    n = len(households)
+    if n == 0:
+        return 1.0
+    eta = float(transfer_efficiency)
+    grid_up = {
+        name: (per_household[name]["grid_available"].to_numpy()
+               if "grid_available" in per_household[name]
+               else np.ones(len(per_household[name]), dtype=bool))
+        for name in households
+    }
+    steps = classified.index.get_level_values("step").unique().sort_values()
+    total = 0.0
+    for t in steps:
+        step_df = classified.xs(t, level="step").reindex(households).fillna(0.0)
+        deficit = step_df["deficit_kw"].to_numpy()
+        deliverable = min(eta * step_df["surplus_kw"].sum(), deficit.sum())
+        if deliverable <= 0:
+            continue
+        active = deficit > 0
+        if not active.any():
+            continue
+        values = np.array([_value_rate(grid_up[h][t], import_tariff, voll) for h in households])
+        total += deliverable * dt_h * values[active].mean()
+    scale = total / n
+    # A run with no trading opportunity at all has nothing to normalise
+    # against; fall back to 1.0 so gamma stays finite and the (empty)
+    # allocation is unaffected either way.
+    return scale if scale > 1e-9 else 1.0
+
+
 def _value_rate(grid_up: bool, import_tariff: float, voll: float) -> float:
     """What one kWh of received energy is worth to a household this step:
     the import tariff it avoids paying if the grid is up, or VoLL if it's
@@ -170,13 +237,27 @@ def optimized_allocate(per_household: dict, classified: pd.DataFrame, gamma: flo
                         import_tariff: float = CT_DOMESTIC_IMPORT_TARIFF_R_PER_KWH,
                         export_tariff: float = DEFAULT_EXPORT_TARIFF_R_PER_KWH,
                         voll: float = DEFAULT_VOLL_R_PER_KWH,
-                        transfer_efficiency: float = DEFAULT_TRANSFER_EFFICIENCY) -> pd.DataFrame:
+                        transfer_efficiency: float = DEFAULT_TRANSFER_EFFICIENCY,
+                        gamma_scale: float = None) -> pd.DataFrame:
     """
     Sub-component 2 (Phase 5's counterpart to rule_based_allocate): solve
     each timestep's receiving-side split to minimise community cost (VoLL-
     priced) plus gamma times a fairness penalty on cumulative net benefit,
     sequentially, carrying running state forward. See this module's
     docstring for the full formulation and the reasoning behind each choice.
+
+    `gamma` is DIMENSIONLESS: gamma=0 is pure efficiency, and the
+    efficiency/fairness transition runs roughly over gamma in [0, 2],
+    saturating near gamma ~ 1-2 (beyond which the allocation stops
+    changing because it has reached the fairest split the deficits and
+    grid states physically allow). It is converted internally to the raw
+    1/Rand coefficient the objective actually needs via
+    gamma_raw = gamma / benefit_scale(...) - see benefit_scale()'s
+    docstring for why this normalisation exists and what the scale means.
+    Pass gamma_scale explicitly to reuse a precomputed scale across several
+    gamma values on the same simulated community (worth doing in a sweep:
+    it avoids recomputing an identical pre-pass per gamma), or to hold the
+    scale fixed deliberately when comparing across runs.
 
     Returns a DataFrame shaped exactly like rule_based_allocate()'s output -
     (step, household) index, columns p2p_given_kw/p2p_received_kw - so it's
@@ -186,6 +267,11 @@ def optimized_allocate(per_household: dict, classified: pd.DataFrame, gamma: flo
     eta = float(transfer_efficiency)
     if not 0 < eta <= 1:
         raise ValueError(f"transfer_efficiency must be in (0, 1], got {eta}")
+
+    if gamma_scale is None:
+        gamma_scale = benefit_scale(per_household, classified, dt_h,
+                                    import_tariff, voll, transfer_efficiency)
+    gamma_raw = float(gamma) / gamma_scale
 
     grid_up_by_step = {
         name: (per_household[name]["grid_available"].to_numpy()
@@ -236,7 +322,7 @@ def optimized_allocate(per_household: dict, classified: pd.DataFrame, gamma: flo
                 value.to_numpy()[active_mask],
                 deliverable,
                 cumulative.to_numpy()[active_mask],
-                gamma,
+                gamma_raw,
             )
         received = pd.Series(received_arr, index=households)
 
