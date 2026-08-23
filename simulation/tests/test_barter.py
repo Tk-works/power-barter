@@ -163,9 +163,15 @@ def test_priority_weight_wrong_length_raises():
 
 
 def test_rule_based_allocate_during_outage():
-    n_steps, dt_h = 20, 0.5
+    """Sharing should still clear when the grid is down all day. Note the mix:
+    a prosumer *and* a pure consumer. A community of prosumers only has
+    nothing to trade at any timestep - with a battery-first control policy
+    a household with its own PV is never in deficit while the sun is up,
+    and at night nobody has surplus. See the note on `consumer_no_pv` in
+    household_classes.py."""
+    n_steps, dt_h = 48, 0.5
     cfg_surplus = make_household_config("PV", "pv_heavy")
-    cfg_deficit = make_household_config("HE", "high_energy")
+    cfg_deficit = make_household_config("C", "consumer_no_pv")
     community = Community([cfg_surplus, cfg_deficit])
 
     grid_down = np.zeros(n_steps, dtype=bool)
@@ -177,3 +183,37 @@ def test_rule_based_allocate_during_outage():
     # down the whole time - this is the whole point of the outage-aware fix.
     assert allocated["p2p_given_kw"].sum() > 0
     assert allocated["p2p_received_kw"].sum() > 0
+
+
+def test_community_of_prosumers_only_has_nothing_to_trade():
+    """Regression guard for the Phase 4.2 finding: this is the *expected*
+    degenerate case, not a bug in the allocation rule. If this ever starts
+    trading, the household control policy has changed and the class-mix
+    rationale in household_classes.py needs revisiting."""
+    n_steps, dt_h = 48, 0.5
+    configs = [make_household_config(n, c) for n, c in
+               [("A", "pv_heavy"), ("B", "battery_heavy"), ("C", "daytime_worker")]]
+    community = Community(configs)
+    result = community.simulate(n_steps, dt_h, pv_source="synthetic")
+    classified = classify_surplus_deficit(result.per_household)
+    totals = step_totals(classified)
+    cleared = np.minimum(totals["surplus_kw"], totals["deficit_kw"])
+    assert cleared.sum() == pytest.approx(0.0)
+
+
+def test_mixed_prosumer_consumer_community_trades():
+    """The counterpart to the test above: add pure consumers and a real
+    market appears."""
+    n_steps, dt_h = 48, 0.5
+    configs = [make_household_config(n, c) for n, c in
+               [("A", "pv_heavy"), ("B", "battery_heavy"), ("C", "daytime_worker"),
+                ("D", "consumer_no_pv"), ("E", "consumer_small_pv")]]
+    community = Community(configs)
+    result = community.simulate(n_steps, dt_h, pv_source="synthetic")
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    assert allocated["p2p_given_kw"].sum() > 0
+    # And the pool invariant still holds across a realistic community.
+    given = allocated["p2p_given_kw"].groupby(level="step").sum()
+    received = allocated["p2p_received_kw"].groupby(level="step").sum()
+    np.testing.assert_allclose(given.to_numpy(), received.to_numpy(), atol=1e-9)

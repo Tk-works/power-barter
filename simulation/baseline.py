@@ -26,11 +26,19 @@ from simulation.metrics import community_metrics, jains_fairness_index, gini_coe
 
 OUTPUT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Ratio of household classes to scale up towards each target community size -
-# same mix character as the Phase 2 demo, just parametrised by count.
+# Ratio of household classes to scale up towards each target community size.
+# Roughly half the community are pure/near-pure consumers with little or no
+# PV of their own - the realistic case for a South African community
+# microgrid, where rooftop PV ownership is the exception. This matters
+# beyond realism: a community of nothing but prosumers has no functioning
+# energy market to speak of (see the note on `consumer_no_pv` in
+# household_classes.py), so the mix used for the baseline has to be the same
+# one the sharing mechanisms are evaluated against for the comparison to
+# mean anything.
 CLASS_MIX_UNIT = {
-    "daytime_worker": 3, "work_from_home": 2, "high_energy": 1,
+    "daytime_worker": 2, "work_from_home": 1, "high_energy": 1,
     "pv_heavy": 1, "battery_heavy": 1,
+    "consumer_no_pv": 3, "consumer_small_pv": 2,
 }
 
 
