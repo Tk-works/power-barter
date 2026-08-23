@@ -7,6 +7,7 @@ from simulation.household_classes import make_household_config
 from simulation.barter import (
     classify_surplus_deficit, step_totals, rule_based_allocate,
     settle, check_settled_conservation, transfer_loss_kw,
+    points_ledger, final_points_balance,
 )
 
 
@@ -363,3 +364,76 @@ def test_settlement_is_a_copy_not_a_mutation():
     settle(raw.per_household, allocated)
     for name, df in raw.per_household.items():
         pd.testing.assert_frame_equal(df, before[name])
+
+
+# --- Sub-component 4: points ledger --------------------------------------
+
+
+def test_ledger_zero_sum_when_lossless():
+    settled, _, _ = settled_mixed_community(eta=1.0)
+    ledger = points_ledger(settled, dt_h=0.5)
+    per_step_total = ledger["points_delta"].groupby(level="step").sum()
+    np.testing.assert_allclose(per_step_total.to_numpy(), 0.0, atol=1e-9)
+
+
+def test_ledger_drifts_positive_with_transfer_losses():
+    eta = 0.9
+    settled, _, _ = settled_mixed_community(eta=eta)
+    ledger = points_ledger(settled, dt_h=0.5)
+    total_final_balance = final_points_balance(ledger).sum()
+    given = sum(df["p2p_given_kw"].sum() for df in settled.values()) * 0.5
+    received = sum(df["p2p_received_kw"].sum() for df in settled.values()) * 0.5
+    assert total_final_balance == pytest.approx(given - received)
+    assert total_final_balance > 0
+
+
+def test_ledger_balance_is_running_sum_of_deltas():
+    settled, _, _ = settled_mixed_community(eta=0.95)
+    ledger = points_ledger(settled, dt_h=0.5)
+    for name in settled:
+        sub = ledger.xs(name, level="household")
+        np.testing.assert_allclose(
+            sub["points_balance"].to_numpy(), sub["points_delta"].cumsum().to_numpy()
+        )
+
+
+def test_ledger_pure_giver_ends_positive_pure_receiver_ends_negative():
+    # A gives everything, never receives; B only ever receives.
+    settled = {
+        "A": pd.DataFrame({
+            "p2p_given_kw": [2.0, 2.0, 2.0], "p2p_received_kw": [0.0, 0.0, 0.0],
+        }),
+        "B": pd.DataFrame({
+            "p2p_given_kw": [0.0, 0.0, 0.0], "p2p_received_kw": [1.5, 1.5, 1.5],
+        }),
+    }
+    ledger = points_ledger(settled, dt_h=1.0)
+    final = final_points_balance(ledger)
+    assert final["A"] > 0
+    assert final["B"] < 0
+
+
+def test_points_scale_linearly_with_k():
+    settled, _, _ = settled_mixed_community(eta=1.0)
+    ledger_1x = points_ledger(settled, dt_h=0.5, k=1.0)
+    ledger_3x = points_ledger(settled, dt_h=0.5, k=3.0)
+    np.testing.assert_allclose(
+        ledger_3x["points_balance"].to_numpy(), 3.0 * ledger_1x["points_balance"].to_numpy()
+    )
+
+
+def test_default_k_is_one_point_per_kwh():
+    settled = {"A": pd.DataFrame({"p2p_given_kw": [2.0], "p2p_received_kw": [0.0]})}
+    ledger = points_ledger(settled, dt_h=0.5)
+    # 2 kW for 0.5 h = 1 kWh given -> 1 point at the default rate.
+    assert ledger.loc[(0, "A"), "points_delta"] == pytest.approx(1.0)
+
+
+def test_final_points_balance_reads_last_step():
+    settled, _, _ = settled_mixed_community(eta=1.0, n_steps=10)
+    ledger = points_ledger(settled, dt_h=0.5)
+    final = final_points_balance(ledger)
+    assert set(final.index) == set(settled.keys())
+    for name in settled:
+        expected = ledger.xs(name, level="household")["points_balance"].iloc[-1]
+        assert final[name] == pytest.approx(expected)

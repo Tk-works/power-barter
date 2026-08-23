@@ -21,9 +21,9 @@ real sophistication lives in Phase 5's optimisation engine instead.
 
 Built incrementally, sub-component by sub-component:
   1. Surplus/deficit classification  <- done
-  2. Allocation rule (proportional sharing)              <- this file, so far
-  3. Settlement execution (corrected grid import/export)
-  4. Points ledger
+  2. Allocation rule (proportional sharing)  <- done
+  3. Settlement execution (corrected grid import/export)  <- done
+  4. Points ledger  <- this file, so far
   5. Comparison sweep vs. the Phase 3 baseline
 
 Sub-component 2 is a *pooled, dynamic, symmetric pro-rata* allocation rule.
@@ -331,3 +331,56 @@ def transfer_loss_kw(settled: dict) -> pd.Series:
     given = sum(df["p2p_given_kw"] for df in settled.values())
     received = sum(df["p2p_received_kw"] for df in settled.values())
     return given - received
+
+
+DEFAULT_POINTS_PER_KWH = 1.0
+
+
+def points_ledger(settled: dict, dt_h: float, k: float = DEFAULT_POINTS_PER_KWH) -> pd.DataFrame:
+    """
+    Sub-component 4: non-monetary running credit per household, from
+    PROJECT_STRUCTURE.md section 4.4:
+
+        Points_i(t) = k * (E_given_i(t) - E_received_i(t))
+
+    with E in kWh (settle() works in kW, so this converts via dt_h) and a
+    running balance kept per household - Points_i(T) = sum_{t<=T} Points_i(t)
+    - since a household's standing in the community is about accumulated
+    reciprocity over time, not any single step. k defaults to 1 point per
+    kWh: the simplest possible unit, deliberately not tied to Rand so it
+    reads as a community-internal credit rather than a second currency.
+
+    Not exactly zero-sum when transfer_efficiency < 1 (see barter.py's
+    rule_based_allocate): sum_i(Points_i) accumulates to k * total transfer
+    loss, which is always >= 0. This is not a bug to correct - a household
+    that gives is credited for the energy it actually supplied, including
+    the portion lost in transit, and a receiving household is only ever
+    debited for what it actually got. The community's total point balance
+    drifting slowly positive is an honest reflection of the fact that
+    sharing has a real physical cost, paid disproportionately by whichever
+    side happened to be covering the loss that step. At transfer_efficiency
+    = 1 (see rule_based_allocate) the ledger is exactly zero-sum instead,
+    which is a useful sanity check in itself (see test_barter.py).
+
+    Returns a DataFrame indexed the same way as `settled`'s per-household
+    frames stacked long - (step, household) - with columns points_delta
+    (this step's award/debit) and points_balance (running total).
+    """
+    frames = []
+    for name, df in settled.items():
+        delta = k * (df["p2p_given_kw"] - df["p2p_received_kw"]) * dt_h
+        frames.append(pd.DataFrame({
+            "household": name,
+            "points_delta": delta.to_numpy(),
+            "points_balance": delta.cumsum().to_numpy(),
+        }, index=df.index))
+    long = pd.concat(frames)
+    long.index.name = "step"
+    return long.reset_index().set_index(["step", "household"]).sort_index()
+
+
+def final_points_balance(ledger: pd.DataFrame) -> pd.Series:
+    """Each household's points balance at the end of the simulated horizon -
+    the number that would actually show on a household's dashboard/app."""
+    last_step = ledger.index.get_level_values("step").max()
+    return ledger.xs(last_step, level="step")["points_balance"]
