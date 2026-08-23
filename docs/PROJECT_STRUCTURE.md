@@ -102,6 +102,8 @@ A DC-side household energy model + community simulation engine that compares ene
 - Rule-based barter: `alpha_i(t) = D_i(t) / sum_j D_j(t)`, `E_i_share(t) = alpha_i(t) * E_surplus(t)`
 - Optimisation engine with fairness knob: minimise `C_community + gamma * Phi(S_1...S_N)`, where Phi is Jain's fairness index or a Gini coefficient on per-household net benefit (pick one, define it now, don't leave it abstract). γ=0 reduces to the pure efficiency benchmark; sweeping γ produces the efficiency/fairness trade-off curve that is the project's central result.
 
+These tiers are built as interchangeable mechanisms, not a linear replacement chain — see section 9 for the convention that keeps the rule-based barter engine (Phase 4) fully intact and swappable once the optimisation engine (Phase 5) exists alongside it.
+
 **4.4 Points ledger** — `Points_i = k * (E_given_i - E_received_i)`, baseline. Kept as a separate settlement layer sitting on top of whatever the coordination engine allocates — don't let it become the point of the project; it's bookkeeping, not the contribution.
 
 **4.5 Dashboard** — community view (aggregate power/PV/load/battery/grid/surplus), household view (own power/PV/SOC/consumption/points), barter view (offers, requests, transaction history), alerts (grid unstable, battery low, energy shortage, surplus available, **and ghost-load / abnormal consumption** — the "device left drawing power" case from the supervisor's heater story).
@@ -176,6 +178,16 @@ power-barter/
 
 Plus, separately, the hardware/comms validation set: sensor accuracy, LoRa range, RSSI, SNR, packet loss, latency, node battery life.
 
-## 9. Report thesis
+## 9. Mechanism interchangeability & workflow conventions
+
+Phase 4 (rule-based barter) and Phase 5 (optimisation engine) are not a linear replacement — both need to stay runnable side by side so results can be compared and so testing/dashboard work can switch between them freely. Convention, fixed now before Phase 5 starts:
+
+- **Common interface.** Every allocation mechanism consumes the same inputs (`step_totals`, `classified` from `simulation/barter.py`'s classification step) and returns the same shaped output (per-household energy received/given per timestep). `metrics.py`, the settlement layer, and eventually the dashboard are written against that shape, not against a specific mechanism.
+- **One file per mechanism, never overwritten.** Rule-based barter lives permanently in `simulation/barter.py` as `rule_based_allocate()`. The optimisation engine gets its own file, `simulation/optimization.py`, with `optimized_allocate()`. Phase 5 does not edit or replace Phase 4's algorithm.
+- **A small registry for one-line switching.** `MECHANISMS = {"rule_based": rule_based_allocate, "optimized": optimized_allocate}` — comparison sweeps, tests, and the dashboard select by name.
+- **Separate output artifacts.** `phase4_barter_sweep.csv`/`.png` and `phase5_optimization_sweep.csv`/`.png` never overwrite each other, so the Phase 10 write-up can compare them side by side.
+- **Git tag at the end of each phase.** Once a phase's sub-components are complete and tested, tag the commit (e.g. `git tag phase4-complete`) before starting the next phase's code. This gives a permanent, named snapshot to check out or diff against, independent of what happens afterward.
+
+## 10. Report thesis
 
 "I developed a distributed LoRa-based DC-side monitoring prototype, validated its sensing and communication performance experimentally, and built a simulation framework to compare energy-sharing mechanisms — quantifying the efficiency/fairness trade-off across no-sharing, rule-based, and optimised allocation in a community with heterogeneous PV generation, demand, and storage."

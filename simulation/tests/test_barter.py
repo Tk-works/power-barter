@@ -1,9 +1,10 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from simulation.community import Community
 from simulation.household_classes import make_household_config
-from simulation.barter import classify_surplus_deficit, step_totals
+from simulation.barter import classify_surplus_deficit, step_totals, rule_based_allocate
 
 
 def small_community_result(n_steps=20, dt_h=0.5):
@@ -70,3 +71,109 @@ def test_classify_picks_up_curtailment_and_unmet_during_outage():
     # via curtailment/unmet - otherwise there'd be nothing here to barter.
     assert totals["surplus_kw"].sum() > 0
     assert totals["deficit_kw"].sum() > 0
+
+
+def make_classified(rows):
+    """rows: {step: {household: (surplus_kw, deficit_kw)}} -> classified-shaped df."""
+    records = []
+    for step, households in rows.items():
+        for name, (surplus, deficit) in households.items():
+            records.append((step, name, surplus, deficit))
+    df = pd.DataFrame(records, columns=["step", "household", "surplus_kw", "deficit_kw"])
+    return df.set_index(["step", "household"]).sort_index()
+
+
+def test_full_coverage_all_deficit_met():
+    # One step, surplus (10) exceeds total deficit (3 + 2 = 5).
+    classified = make_classified({0: {"A": (10.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 2.0)}})
+    result = rule_based_allocate(classified)
+    assert result.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(3.0)
+    assert result.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(2.0)
+    # Surplus household A only gives away what was actually needed (5 of its 10).
+    assert result.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(5.0)
+
+
+def test_partial_coverage_scales_pro_rata():
+    # One step, surplus (4) is less than total deficit (3 + 1 = 4)... use a
+    # genuine shortfall: surplus 2, deficit 3 + 1 = 4.
+    classified = make_classified({0: {"A": (2.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 1.0)}})
+    result = rule_based_allocate(classified)
+    # B has 3/4 of total deficit, C has 1/4 - cleared = 2, split pro-rata.
+    assert result.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(1.5)
+    assert result.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(0.5)
+    assert result.loc[(0, "A"), "p2p_given_kw"] == pytest.approx(2.0)
+
+
+def test_conservation_invariant_across_random_community():
+    result, _ = small_community_result(n_steps=48, dt_h=0.5)
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    totals = step_totals(classified)
+    cleared = np.minimum(totals["surplus_kw"], totals["deficit_kw"])
+    given_per_step = allocated["p2p_given_kw"].groupby(level="step").sum()
+    received_per_step = allocated["p2p_received_kw"].groupby(level="step").sum()
+    np.testing.assert_allclose(given_per_step.to_numpy(), cleared.to_numpy(), atol=1e-9)
+    np.testing.assert_allclose(received_per_step.to_numpy(), cleared.to_numpy(), atol=1e-9)
+
+
+def test_never_allocates_more_than_own_deficit_or_surplus():
+    result, _ = small_community_result(n_steps=48, dt_h=0.5)
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    assert (allocated["p2p_received_kw"] <= classified["deficit_kw"] + 1e-9).all()
+    assert (allocated["p2p_given_kw"] <= classified["surplus_kw"] + 1e-9).all()
+
+
+def test_priority_weight_shifts_share_under_shortfall():
+    # Shortfall: surplus 2, equal deficits of 2 each for B and C.
+    classified = make_classified({0: {"A": (2.0, 0.0), "B": (0.0, 2.0), "C": (0.0, 2.0)}})
+    plain = rule_based_allocate(classified)
+    assert plain.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(1.0)
+    assert plain.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(1.0)
+
+    weighted = rule_based_allocate(classified, priority_weights={"B": 3.0})
+    # B now claims a larger share of the same cleared(t) = 2.0 total.
+    assert weighted.loc[(0, "B"), "p2p_received_kw"] > weighted.loc[(0, "C"), "p2p_received_kw"]
+    total = weighted.loc[(0, "B"), "p2p_received_kw"] + weighted.loc[(0, "C"), "p2p_received_kw"]
+    assert total == pytest.approx(2.0)
+
+
+def test_priority_weight_no_effect_when_surplus_fully_covers_deficit():
+    # Full coverage: surplus 10 covers deficit 2 + 2 easily - weight can't matter.
+    classified = make_classified({0: {"A": (10.0, 0.0), "B": (0.0, 2.0), "C": (0.0, 2.0)}})
+    weighted = rule_based_allocate(classified, priority_weights={"B": 5.0})
+    assert weighted.loc[(0, "B"), "p2p_received_kw"] == pytest.approx(2.0)
+    assert weighted.loc[(0, "C"), "p2p_received_kw"] == pytest.approx(2.0)
+
+
+def test_default_weight_matches_unweighted_pro_rata():
+    classified = make_classified({0: {"A": (2.0, 0.0), "B": (0.0, 3.0), "C": (0.0, 1.0)}})
+    default = rule_based_allocate(classified)
+    explicit = rule_based_allocate(classified, priority_weights={"B": 1.0, "C": 1.0})
+    pd.testing.assert_frame_equal(default, explicit)
+
+
+def test_priority_weight_wrong_length_raises():
+    classified = make_classified({
+        0: {"A": (2.0, 0.0), "B": (0.0, 1.0)},
+        1: {"A": (2.0, 0.0), "B": (0.0, 1.0)},
+    })
+    with pytest.raises(ValueError, match="expected 2"):
+        rule_based_allocate(classified, priority_weights={"B": [1.0, 2.0, 3.0]})
+
+
+def test_rule_based_allocate_during_outage():
+    n_steps, dt_h = 20, 0.5
+    cfg_surplus = make_household_config("PV", "pv_heavy")
+    cfg_deficit = make_household_config("HE", "high_energy")
+    community = Community([cfg_surplus, cfg_deficit])
+
+    grid_down = np.zeros(n_steps, dtype=bool)
+    result = community.simulate(n_steps, dt_h, pv_source="synthetic", grid_schedule=grid_down)
+
+    classified = classify_surplus_deficit(result.per_household)
+    allocated = rule_based_allocate(classified)
+    # Some genuine peer-to-peer clearing should happen despite the grid being
+    # down the whole time - this is the whole point of the outage-aware fix.
+    assert allocated["p2p_given_kw"].sum() > 0
+    assert allocated["p2p_received_kw"].sum() > 0
