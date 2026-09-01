@@ -1,0 +1,788 @@
+% =============================================================================
+% Chapter 2 - Literature Review
+% Power Barter: LoRa-Based Distributed PV Monitoring and Power Barter
+% Management System for Community Microgrids
+%
+% Drop into the report template as chapter 2. Requires references.bib and an
+% IEEE bibliography style, e.g.:
+%     \bibliographystyle{IEEEtran}
+%     \bibliography{references}
+%
+% Sections flagged with a "RESEARCH GAP" comment contain material the author
+% must strengthen with primary sources before submission - see the notes in
+% each case.
+% =============================================================================
+
+\chapter{Literature Review}
+\label{ch:litreview}
+
+\section{Scope and structure of this review}
+\label{sec:lit-scope}
+
+This review moves from the general to the specific. It begins with the
+structural change in electricity systems that makes local energy sharing
+worth considering at all, narrows to the coordination mechanisms that decide
+who receives shared energy and on what terms, and then to the question that
+sits at the centre of this project: what it means for such an allocation to be
+\emph{fair}, and what fairness costs. It closes with the physical and
+communication layers that a working prototype requires, the data and modelling
+practices used to evaluate such systems in simulation, and the South African
+conditions under which this particular system would operate.
+
+Two deliberate imbalances in emphasis should be stated at the outset. First,
+the coordination and fairness literature is treated at greater length than the
+communication literature, despite the latter appearing in the project title.
+This is because the problems that dominate the LoRa research literature --
+network scalability, channel collisions, adaptive data-rate allocation across
+hundreds of nodes -- do not arise at the two- or three-node scale of the
+prototype built here, whereas the allocation and fairness questions bear
+directly on the system's central result. Section~\ref{sec:lit-comms} is
+correspondingly focused on the one communication constraint that does bind
+this design. Second, the review is explicit about where the published
+literature runs out. The mainstream of energy-sharing research assumes a
+stable grid, a monetary settlement layer and an enabling regulatory framework;
+this project assumes none of the three. Where that divergence leaves a
+question unanswered, this review says so rather than papering over it.
+
+\section{From passive distribution to distributed generation}
+\label{sec:lit-transition}
+
+Electricity networks were built to move power in one direction. Generation was
+concentrated in a small number of large plants, transmission carried it across
+distance at high voltage, and distribution networks delivered it to consumers
+whose role was passive -- to receive and to consume \cite{chatel2026}. Network
+planning, protection design and market structure all rest on that assumption of
+downward flow.
+
+The growth of renewable generation has undermined it. As distributed energy
+resources (DERs) -- rooftop photovoltaics (PV), small wind, and increasingly
+battery storage -- proliferate at the low-voltage edge, networks must
+accommodate bidirectional power flows while maintaining real-time
+supply--demand balance, a task made harder by the variability and limited
+controllability of the underlying resource \cite{chatel2026, chen2022}. Chen
+and Zhao characterise the resulting condition as a dilemma rather than a
+simple transition: the same distributed resources that reduce carbon intensity
+also introduce volatility, require backup capacity that may sit idle, and place
+decision-making in the hands of many small actors whose behaviour is difficult
+to predict and whose data is private \cite{chen2022}.
+
+The consumer's role changes accordingly. A household that generates as well as
+consumes is a \emph{prosumer}, and the aggregate effect of many prosumers is
+that the distribution network becomes a two-way system operated at a spatial
+granularity for which it was never designed \cite{parag2016}. Parag and
+Sovacool argue that this is a market-design problem as much as an engineering
+one, since existing market structures were built around a small number of
+large, dispatchable participants and do not naturally accommodate a large
+number of small, intermittent ones \cite{parag2016}.
+
+Two responses to this run through the literature. The first is technical:
+storage to shift generation in time, forecasting to anticipate it, and smarter
+control to manage the resulting flows \cite{chatel2026}. The second is
+organisational: if the network struggles to coordinate many small participants
+centrally, perhaps those participants can coordinate locally among themselves.
+It is this second response that the present project belongs to.
+
+\section{Self-consumption and the limits of acting alone}
+\label{sec:lit-selfconsumption}
+
+Before considering shared arrangements, it is worth being precise about the
+individual case, since the economics of the individual case are what make
+sharing attractive.
+
+A household with PV operates under one of two broad schemes. Under
+\emph{full feed-in}, all generation is injected into the public grid and
+remunerated at a feed-in tariff. Under \emph{surplus feed-in}, generation is
+first consumed on site -- displacing electricity the household would otherwise
+have bought -- and only the excess is exported \cite{chatel2026}.
+Self-consumption (SC) refers to the share of generation used on site rather
+than exported. Where a battery is charged exclusively from PV, energy later
+discharged from that battery is also conventionally counted as self-consumed
+\cite{chatel2026}.
+
+The incentive structure follows directly. Where the retail import tariff
+exceeds the export tariff -- which is now the common case as feed-in support
+has been withdrawn in many jurisdictions -- each kilowatt-hour self-consumed is
+worth more to the household than each kilowatt-hour exported. Households
+therefore have an interest in matching consumption to generation as closely as
+they can, whether by shifting flexible loads into daylight hours or by storing
+surplus for later use \cite{chatel2026, chen2022}.
+
+There is a limit to how far this can be pushed alone. A single household's load
+profile is shaped by the occupancy and activity patterns of the people living
+in it, and those patterns are only weakly correlated with the solar day
+\cite{richardson2010}. Richardson et al.\ show, in developing a high-resolution
+domestic demand model validated against a year of measurements from 22 UK
+dwellings, that domestic electricity use is dominated by active occupancy --
+when people are at home and awake -- and by the discrete switching of
+individual appliances \cite{richardson2010}. The practical consequence is a
+demand profile that peaks in the evening, after generation has collapsed, and
+that is sharply peaked rather than smooth at short timescales. A household
+acting alone can only respond to this by oversizing storage, which is
+expensive, or by accepting export at low value.
+
+What one household cannot resolve alone, several might resolve together. The
+diversity that limits an individual household -- the fact that its peak does
+not coincide with its generation -- becomes an asset across a group, because
+different households peak at different times and the aggregate profile is
+smoother than any individual one. This is the physical basis for every sharing
+arrangement discussed below.
+
+\section{Energy communities and collective self-consumption}
+\label{sec:lit-communities}
+
+The idea of formalising local sharing has advanced furthest in the European
+Union, where it has been given legal form. Directive (EU) 2018/2001 defines
+Renewable Energy Communities and Directive (EU) 2019/944 defines Citizen Energy
+Communities, together establishing a framework under which members may
+collectively generate, consume, store and share electricity
+\cite{salazar2025, reis2022}. Collective self-consumption (CSC) is the
+operational expression of this: locally generated electricity, typically from
+PV, is allocated among members rather than being individually consumed or
+exported \cite{salazar2025}.
+
+A distinction that matters throughout this review, and which Chatel et al.\
+draw sharply, is that an energy community is generally a \emph{virtual}
+construct \cite{chatel2026}. Members remain connected to the public
+distribution network and continue to draw and inject power through it; what
+"sharing" changes is the accounting, not the path the electrons take. Energy
+communities and microgrids are therefore separate concepts that need not
+coincide: a microgrid is a physical entity capable of islanded operation, while
+an energy community is an allocation arrangement layered over existing
+infrastructure \cite{chatel2026}. The present project is unusual in
+straddling the two -- it adopts the allocation logic of an energy community but
+assumes a physical low-voltage DC interconnection between neighbouring
+households, discussed in Section~\ref{sec:lit-physical}.
+
+Because the sharing is an accounting construct, it must be defined by an
+explicit rule. Chatel et al.\ formalise this through sharing coefficients: the
+energy attributed to member $i$ in period $t$ is
+
+\begin{equation}
+E_{\mathrm{share},i}(t) = \alpha_i(t) \, E_{\mathrm{gen,tot}}(t),
+\qquad \sum_i \alpha_i(t) = 1,
+\label{eq:sharing-coefficient}
+\end{equation}
+
+where $E_{\mathrm{gen,tot}}(t)$ is total community generation and $\alpha_i(t)$
+is the coefficient assigned to member $i$ \cite{chatel2026}. Every mechanism
+reviewed in Section~\ref{sec:lit-mechanisms} can be understood as a different
+answer to the question of how $\alpha_i(t)$ should be set: fixed in advance,
+computed from instantaneous demand, or produced by an optimisation.
+
+Reis et al.\ demonstrate that this choice is not merely technical, because the
+objective the community optimises for changes the outcome materially
+\cite{reis2022}. Modelling a multi-tenancy building with a multi-agent
+framework, they find that cost minimisation and self-consumption maximisation
+are conflicting objectives: cost minimisation suits participants concerned with
+recovering their investment, while self-consumption maximisation suits
+cost-indifferent participants pursuing energy autonomy, and the two produce
+measurably different energy and economic performance \cite{reis2022}. There is,
+in other words, no neutral allocation rule -- a point that recurs throughout
+this review.
+
+\section{Coordination mechanisms for shared energy}
+\label{sec:lit-mechanisms}
+
+The literature offers several families of mechanism for deciding how shared
+energy is allocated. Sousa et al.\ provide the taxonomy most useful here,
+distinguishing full peer-to-peer (P2P) markets, in which peers negotiate
+bilaterally, from community-based markets, in which a community manager pools
+resources and allocates centrally, with hybrid forms in between
+\cite{sousa2019}.
+
+\subsection{Full peer-to-peer markets}
+\label{subsec:lit-p2p}
+
+In a full P2P market, each participant negotiates directly with others and the
+market outcome emerges from those bilateral agreements. Sousa et al.\ formalise
+this as a multi-bilateral economic dispatch, in which each peer minimises its
+own cost subject to power balance and to reciprocity constraints requiring that
+what one peer sells to another equals what that other buys
+\cite{sousa2019}. Because peers optimise privately, the problem is naturally
+solved by decentralised methods -- Lagrangian relaxation, the alternating
+direction method of multipliers, or consensus-plus-innovation schemes -- which
+preserve peer privacy by exchanging only prices and quantities rather than
+underlying cost structures \cite{sousa2019}. A significant attraction of this
+formulation is product differentiation: because trades are bilateral, peers can
+express preferences over \emph{whom} they trade with, allowing a premium for
+locally generated or renewable energy \cite{sousa2019, morstyn2018}.
+
+Zhang et al.\ give a concrete instantiation in a grid-connected microgrid,
+structuring trading as a repeating sequence of bidding, exchange and settlement
+periods and clearing through an exchange they term Elecbay
+\cite{zhang2018, zhang2016}. Participants submit bids expressing how much
+energy they want and at what price; the mechanism matches them; settlement
+follows. They analyse strategic behaviour game-theoretically and show the
+existence of a Nash equilibrium in participants' bidding strategies, and
+demonstrate through simulation that P2P trading improves the local balance of
+generation and consumption \cite{zhang2018}. Related matchmaking formulations
+appear in wholesale-adjacent contexts as well \cite{shang2024}.
+
+Tushar et al.\ survey the field and organise it around a division between a
+\emph{virtual layer}, comprising the market mechanism, information system and
+pricing, and a \emph{physical layer}, comprising the network that must actually
+carry the traded power \cite{tushar2020}. That separation is directly useful to
+the present work, which adopts a community-based structure in the virtual layer
+while modelling physical constraints separately.
+
+The practical difficulty with full P2P markets, at the scale considered here,
+is that they presume strategic, monetary trading among participants who are
+essentially counterparties. Their machinery -- bid formation, price discovery,
+equilibrium analysis -- exists to manage self-interested behaviour between
+parties who may not know one another. Among a handful of neighbours with an
+ongoing social relationship and no money changing hands, that machinery
+addresses a problem that may not exist, a point taken up in
+Section~\ref{sec:lit-gap}.
+
+\subsection{Community and pool-based sharing}
+\label{subsec:lit-community}
+
+In community-based markets, a manager pools surplus and allocates it according
+to a rule, without bilateral negotiation \cite{sousa2019}. This is the
+structure the sharing-coefficient formalism of
+Equation~\ref{eq:sharing-coefficient} most naturally describes, and it is the
+structure adopted by this project.
+
+The simplest rules are static: fixed coefficients agreed in advance, often
+proportional to a member's share of investment or connection capacity. These
+are administratively simple and are what several national regulations default
+to, but they are insensitive to what members actually need at a given moment
+\cite{salazar2025, chatel2026}. Dynamic rules set $\alpha_i(t)$ from
+instantaneous conditions, most commonly in proportion to each member's demand
+or net consumption in that period.
+
+The evidence favours dynamic rules on technical grounds. Salazar-Hamze and
+Guerrero-Lemus compare Spanish regulatory static coefficients against dynamic
+allocation informed by day-ahead LSTM consumption forecasts, across real data
+from 59 consumers with and without battery storage, and find that dynamic
+coefficients combined with storage substantially improve self-consumption
+rates and financial returns \cite{salazar2025}. Teixeira et al.\ reach a
+consistent conclusion in a Portuguese rural community, reporting that
+net-consumption-based sharing increased shared energy by 62.7\% relative to
+constant coefficients, while enabling P2P trading raised community profit by
+9.0\% \cite{teixeira2026}. Their study is also notable for this project's
+purposes because it is explicitly situated in a rural, weak-grid context,
+where distribution infrastructure is more vulnerable to voltage deviation and
+service-quality problems \cite{teixeira2026} -- conditions closer to the South
+African case than most of the European literature.
+
+Chatel et al.\ additionally document Virtual Net Billing as a settlement
+practice associated with these arrangements, in which allocation is computed
+\emph{ex post} from metered data over a settlement interval rather than
+controlled in real time \cite{chatel2026}. This matters methodologically:
+it establishes that post-hoc settlement against measured quantities is
+accepted practice rather than a modelling shortcut.
+
+\subsection{Rule-based energy management}
+\label{subsec:lit-rulebased}
+
+A parallel strand treats sharing as a control problem rather than a market
+problem. Rule-based energy management systems apply explicit conditional logic
+-- charge the battery when surplus exists, discharge when there is deficit,
+import only when local resources are exhausted -- and are valued for
+transparency, low computational cost and robustness.
+
+Huang et al.\ develop an improved rule-based EMS for a multi-prosumer community
+microgrid operating in both grid-connected and off-grid modes, combining fuzzy
+control for real-time decisions with a fast P2P settlement mode
+\cite{huang2025}. Two features are directly relevant here. The first is
+explicit off-grid operation, which most of the European sharing literature does
+not treat, since it assumes grid availability. The second is a
+non-communication internal price transmission mechanism intended to keep the
+EMS functioning under poor communication conditions \cite{huang2025} -- a
+design concern that only arises once one takes seriously the possibility that
+the communication layer is unreliable.
+
+Benrabia and Söffker occupy the middle ground, combining rule-based logic with
+nonlinear model predictive control in a building EMS and addressing the
+modelling and validation methodology such hybrid schemes require
+\cite{benrabia2025}.
+
+The known limitation of rule-based allocation is that it is not generally
+optimal. Chatel et al.\ state this directly: for a rule-based allocation
+$x_{\mathrm{RB}}$ and an optimal allocation $x^{*}$, the welfare achieved
+satisfies $W(x_{\mathrm{RB}}) \leq W(x^{*})$, with the gap depending on how
+well the rule happens to fit the situation \cite{chatel2026}. A rule-based
+mechanism is therefore best understood not as a competitor to optimisation but
+as a reference point against which the value of optimisation can be measured --
+which is precisely the role it plays in this project.
+
+\subsection{Optimisation-based allocation}
+\label{subsec:lit-optimisation}
+
+Optimisation-based mechanisms compute the allocation directly by minimising a
+stated objective subject to physical constraints. The formulations in the
+literature vary in objective (community cost, self-consumption, profit), in
+solution method (linear and mixed-integer programming, convex optimisation,
+distributed methods) and in temporal scope (single period, receding horizon,
+full day). Teixeira et al.'s mixed-integer linear program maximising community
+profit is representative \cite{teixeira2026}, as is Salazar-Hamze and
+Guerrero-Lemus's forecast-driven allocation model \cite{salazar2025}.
+
+The essential point for this review is what optimisation makes possible that
+rule-based logic does not: an explicit, tunable objective. Once the allocation
+is the output of an optimisation rather than a formula, additional terms can be
+introduced into the objective -- and it is through exactly this route that
+fairness enters as an engineering variable rather than a matter of hoping the
+rule happens to be equitable.
+
+\section{Fairness in shared energy allocation}
+\label{sec:lit-fairness}
+
+Fairness is the most contested topic in this literature and the one most
+directly connected to this project's contribution. It is also, as Fornier et
+al.\ concede at the outset, difficult to define precisely because it is
+partly subjective -- which they argue is a reason for mathematical models to
+address it explicitly rather than to ignore it \cite{fornier2025}.
+
+\subsection{Why allocation rules are not automatically fair}
+\label{subsec:lit-whyfairness}
+
+An efficient allocation need not be an equitable one. Maximising total
+community welfare says nothing about its distribution, and a mechanism that
+maximises aggregate self-consumption may concentrate benefit on whichever
+members happen to be best positioned to receive it. Chatel et al.\ raise this
+directly as a concern for rule-based sharing, noting that the redistributive
+consequences of a coefficient rule are frequently left unexamined
+\cite{chatel2026}. Reis et al.'s finding that different collective objectives
+serve different participant types is the same problem seen from another angle
+\cite{reis2022}.
+
+The concern sharpens where participants' endowments differ. In a community
+where some households own substantial PV and storage and others own none, an
+allocation proportional to contribution reproduces the existing inequality,
+while an allocation proportional to need redistributes toward those who
+contributed least -- and neither is self-evidently correct. This is a
+distributive-justice question that the technical literature can inform but
+cannot settle.
+
+\subsection{Measuring fairness}
+\label{subsec:lit-measuring}
+
+Two measures dominate. Jain's fairness index, originally developed for computer
+resource allocation \cite{jain1984}, is defined for allocation
+$x = (x_1, \ldots, x_N)$ as
+
+\begin{equation}
+J(x) = \frac{\left(\sum_{i=1}^{N} x_i\right)^{2}}{N \sum_{i=1}^{N} x_i^{2}},
+\label{eq:jain}
+\end{equation}
+
+taking the value $1$ under perfect equality and $1/N$ in the maximally unequal
+case. Its attractions are that it is bounded, continuous, independent of
+population size and independent of the unit of measurement \cite{jain1984}.
+
+The Gini coefficient, imported from the measurement of income inequality, is
+
+\begin{equation}
+G = \frac{\sum_{i=1}^{N}\sum_{j=1}^{N} \lvert x_i - x_j \rvert}
+         {2 N^{2} \bar{x}},
+\label{eq:gini}
+\end{equation}
+
+equal to zero under perfect equality and approaching one as inequality
+increases \cite{ogryczak2019}. Both are used in energy allocation research,
+and the choice between them is partly a matter of interpretive convention: the
+Gini coefficient carries a social-science reading that is natural where the
+quantity allocated maps onto household economic benefit.
+
+A methodological caution applies to both. The measures are only as meaningful
+as the quantity they are computed over. Applying a fairness index to raw
+consumption, to cost, or to net benefit relative to a counterfactual yields
+different and sometimes contradictory answers, and the choice of quantity is a
+substantive modelling decision that should be argued rather than assumed.
+
+\subsection{Fairness as a design constraint}
+\label{subsec:lit-fairnessdesign}
+
+The most directly relevant contribution is Fornier, Leclère and Pinson's
+treatment of fairness in shared-energy allocation \cite{fornier2025}. Their
+central move is to build fairness into the decision problem rather than to
+correct for it afterwards with financial transfers. They propose two
+complementary devices: \emph{acceptability constraints}, which require that
+every agent be no worse off for participating in the aggregation, and
+\emph{aggregation operators} that distribute costs and benefits equitably by
+construction, extended from a single-period deterministic setting to dynamic
+and stochastic ones using stochastic dominance constraints
+\cite{fornier2025}.
+
+Two implications carry into this project. The first is the acceptability
+principle -- that a participant who is made worse off by joining has a
+legitimate grievance regardless of how efficient the aggregate outcome is.
+The second is the distinction between achieving fairness by design and
+achieving it by compensation. Where no money changes hands, compensation is
+not available, and fairness must be built into the allocation itself. Moret
+and Pinson's community-and-fairness-based market design pursues a related
+direction \cite{moret2019}.
+
+What this literature does not settle -- and what this project addresses
+empirically -- is the magnitude of the trade-off. That fairness and efficiency
+conflict is well established in principle; how much efficiency a given
+improvement in equity actually costs, in a specific community under specific
+conditions, is a quantitative question that must be answered by measurement.
+
+\subsection{The social dimension}
+\label{subsec:lit-social}
+
+Whether a sharing scheme works depends on whether people participate in it,
+which is not a purely technical matter. Kalkbrenner and Roosen find that social
+norms, trust, environmental concern and community identity are significant
+determinants of willingness to participate in community energy projects, with
+community identity acting partly through its effect on norms and trust
+\cite{kalkbrenner2016}. Koirala et al.\ similarly identify trust, awareness and
+a desire for energy independence as principal factors in citizen participation
+\cite{koirala2018}, and Hahnel et al.\ show that prosumer trading preferences
+in P2P settings are shaped by more than price alone \cite{hahnel2020}.
+
+The design consequence is concrete. If participation depends on perceived
+fairness and on trust, then a mechanism whose allocation decisions are opaque
+is at a disadvantage relative to one whose decisions can be inspected --
+independent of which produces the better numerical outcome. This supports two
+choices made in the present work: a transparent, auditable ledger of who gave
+and received, and visible reporting of cumulative balances rather than only
+instantaneous state.
+
+\section{Settlement: monetary and non-monetary}
+\label{sec:lit-settlement}
+
+Most of the reviewed literature settles in currency. Peers pay for imported
+energy and are paid for exported energy, with the market mechanism determining
+the price \cite{sousa2019, zhang2018}. Internal tariff structures within energy
+communities are surveyed in detail by Chatel et al.\ \cite{chatel2026}, who
+document arrangements ranging from fixed internal prices to dynamic schemes
+indexed to external market conditions.
+
+Non-monetary settlement is comparatively under-treated. Where the export tariff
+is zero -- the case in this project, and increasingly common as feed-in support
+is withdrawn -- surplus energy has no direct monetary value to its owner, so a
+price-based mechanism has little to work with. A credit or points ledger, in
+which giving energy accrues a claim on future receipts, is the natural
+alternative. Such reciprocity-based arrangements are well documented in the
+wider sharing-economy literature, but their application to household energy is
+thin, and this is a genuine gap rather than an oversight in this review.
+
+A related question is whether the ledger requires distributed ledger
+technology. Blockchain-based P2P energy trading has attracted substantial
+attention, with the Brooklyn Microgrid the most cited demonstration
+\cite{mengelkamp2018}. The case for it rests on removing the need for a trusted
+central record-keeper. Its relevance is weaker than it first appears at the
+scale considered here: among a small number of mutually known neighbours,
+running a permissioned chain on a single host relocates where the record lives
+without changing who decides the allocation, since the allocation logic itself
+remains too computationally heavy to execute on-chain. The guarantees usually
+invoked to justify it -- auditability, tamper-evidence, accurate accounting --
+are already provided by an append-only database at this trust level.
+
+\section{The physical layer: DC-side sharing}
+\label{sec:lit-physical}
+
+Where sharing is virtual, as in most energy communities, no new physical
+infrastructure is needed. This project instead assumes a physical low-voltage
+DC interconnection between neighbouring households, which requires separate
+justification.
+
+The efficiency argument for DC is that PV generation, battery storage and an
+increasing share of household loads are natively DC, so an AC intermediary
+imposes avoidable conversion losses. Studies of low-voltage DC nanogrids
+report meaningful gains: one comparison found a 48\,V residential nanogrid
+achieving 87.3\% efficiency against 83.8\% for a 220\,V AC equivalent without
+batteries, with wiring losses below 1\% of total power at 48\,V
+\cite{lvdc48v, nanogrid2021}. Voltage-level selection involves a trade-off
+between conduction losses, which favour higher voltages, and safety and
+regulatory simplicity, which favour lower ones; 12\,V, 24\,V and 48\,V are the
+common residential choices, with 48\,V frequently identified as a reasonable
+compromise \cite{lvdc48v}.
+
+Distributed architectures -- generation and storage at each household, linked
+peer-to-peer -- are reported to outperform centralised ones on efficiency,
+voltage drop and line losses \cite{nanogrid2021}. Bidirectional DC--DC
+converters provide the interface that makes this possible, allowing controlled
+power flow in either direction between a battery and a shared bus
+\cite{kulkarni2025}; this is the component that makes a household both a source
+and a sink on the same connection.
+
+The most directly comparable deployed system is ME SOLshare's swarm
+electrification network in Bangladesh, in which each household is fitted with a
+bidirectional DC smart meter (the SOLbox) and linked by DC cabling to
+neighbouring units, forming a peer-to-peer DC trading network built up from
+individual solar home systems \cite{dumitrescu2023}. Its significance for this
+project is twofold: it demonstrates that household-scale DC sharing is
+practically achievable rather than merely theoretical, and it does so in a
+context of unreliable or absent grid supply, which is much closer to the South
+African case than the European energy-community literature. It differs from
+this project in settling monetarily and in targeting households without prior
+electricity access.
+
+It should be stated plainly that the present project does not build this
+physical layer. Following supervisory guidance, the bidirectional grid
+interface and its power electronics are simulated rather than constructed, both
+because building them lies outside the project's scope and because a physical
+grid-connected converter would require AC phase synchronisation, with the
+attendant safety risk of connecting mismatched sources. The literature above
+therefore serves to justify the modelling assumptions, not to describe hardware
+that was built.
+
+\section{Sensing and communication for distributed monitoring}
+\label{sec:lit-comms}
+
+\subsection{Current and voltage measurement}
+\label{subsec:lit-sensing}
+
+Any allocation mechanism depends on measurement, and the accuracy of the
+measurement bounds the credibility of everything computed from it. On a DC bus,
+power is the product of bus voltage and branch current, and energy is its
+integral over time, so both quantities must be sampled at a rate that captures
+the load's variability.
+
+Two sensing approaches are common. Shunt-based sensing places a low-value
+resistor in the current path and measures the voltage across it; integrated
+monitors such as the Texas Instruments INA226 combine this with bus-voltage
+measurement and an I\textsuperscript{2}C interface, providing a calibrated
+digital reading directly \cite{ina226}. Hall-effect sensors instead measure the
+magnetic field around a conductor, giving galvanic isolation and no insertion
+loss at the cost of lower accuracy and greater temperature drift. For
+DC-side monitoring at household scale, shunt-based integrated monitors are the
+more common choice on accuracy grounds.
+
+\subsection{LoRa for distributed energy monitoring}
+\label{subsec:lit-lora}
+
+LoRa is a sub-GHz chirp-spread-spectrum modulation offering long range at low
+power and low data rate, operating in unlicensed ISM bands \cite{sx1262}. Its
+application to energy monitoring is established: LoRaWAN-based systems have
+been demonstrated for stand-alone PV monitoring, reporting voltage, current,
+power and energy over distances measured in kilometres at low node power
+\cite{loramerter2022}.
+
+The design constraint that binds this project is airtime. LoRa's time-on-air
+grows with payload length and, far more steeply, with spreading factor (SF),
+since higher spreading factors represent each bit with more chirps
+\cite{adelantado2017}. Because ISM-band operation is subject to duty-cycle
+regulation -- commonly 1\% in the relevant European sub-bands, giving 36
+seconds of transmission per hour per sub-band -- spreading factor, payload size
+and transmission interval cannot be chosen independently \cite{adelantado2017}.
+Adelantado et al.\ show that at the highest spreading factors a node may have
+to wait minutes between transmissions to remain compliant, while at low
+spreading factors the same payload permits transmission every few seconds
+\cite{adelantado2017}. Any experiment sweeping spreading factor to characterise
+range must therefore vary the transmission interval alongside it, or the
+long-range configurations tested will not be ones that could lawfully be
+deployed.
+
+The remainder of the LoRa literature concerns network scalability: collision
+behaviour, capture effects, and adaptive data-rate allocation as node counts
+grow into the hundreds \cite{adelantado2017}. These are real problems, but they
+do not arise at the two- or three-node scale of this prototype, and this review
+does not treat them further. This is a deliberate scoping decision rather than
+an omission.
+
+\section{Modelling and data for community simulation}
+\label{sec:lit-modelling}
+
+Since this project's principal results are obtained by simulation, the
+credibility of its inputs matters as much as the correctness of its algorithms.
+
+Generation is modelled from irradiance. Clear-sky models provide irradiance as
+a function of location, time and atmospheric turbidity; the Ineichen--Perez
+formulation \cite{ineichen2002} is widely used and is available in open
+implementations such as pvlib \cite{holmgren2018}. Clear-sky modelling gives
+reproducible, weather-independent generation profiles, at the cost of omitting
+cloud variability -- an acceptable trade for comparing allocation mechanisms,
+where the same generation profile is applied to every mechanism, but a
+limitation to state when interpreting absolute yields.
+
+Demand is harder. As Richardson et al.\ establish, domestic load is driven by
+occupancy and discrete appliance switching, producing profiles that are spiky
+at short timescales and highly variable between dwellings
+\cite{richardson2010}. Three approaches appear in the literature: measured
+data from metering studies, bottom-up stochastic models such as
+Richardson et al.'s, and synthetic profiles parameterised by household type.
+For this project, the Low Carbon London dataset provides an openly licensed
+measured source \cite{lowcarbonlondon}, while the University of Cape Town's
+Domestic Electrical Load Metering study is the contextually preferable
+South African source \cite{datafirst}, subject to access conditions.
+
+Household heterogeneity deserves specific mention, because it determines
+whether there is anything to share at all. If every modelled household has the
+same generation and consumption shape, all households move into surplus and
+deficit simultaneously and no sharing opportunity exists regardless of the
+mechanism. Diversity in load timing, in PV capacity and in whether a household
+owns generation at all is therefore not incidental realism but a precondition
+for the phenomenon under study.
+
+\section{The South African context}
+\label{sec:lit-southafrica}
+
+% RESEARCH GAP - see notes at the end of this section. The commercial and
+% UPS-interface material here is the weakest part of the review and must be
+% strengthened with primary sources before submission.
+
+The literature reviewed so far is overwhelmingly European, and assumes a
+reliable grid, an enabling regulatory framework and a monetary settlement
+mechanism. South African conditions differ on all three counts, and those
+differences are what motivate this project's specific design.
+
+\subsection{Supply insecurity}
+\label{subsec:lit-loadshedding}
+
+South Africa has experienced sustained generation shortfalls managed through
+rotational load shedding. The year 2023 was the most severe on record: reported
+figures indicate roughly 25{,}000\,GWh shed across some 287 days, with the
+average consumer without power for approximately 20\% of the year
+\cite{csir2025}. Conditions improved markedly thereafter, with 2024 seeing
+load shedding largely confined to the first months of the year as plant
+availability recovered \cite{csir2025}.
+
+The relevant feature for this project is not the magnitude but the
+\emph{structure} of the interruption. Load shedding is scheduled and
+zone-based, meaning that at a given moment some households are without supply
+while neighbouring zones are not. This is materially different from the random
+faults assumed in most reliability modelling, and it creates precisely the
+asymmetry a sharing mechanism can exploit: a household with surplus and an
+intact supply may be adjacent to one that is entirely without power.
+
+\subsection{Valuing unserved energy}
+\label{subsec:lit-voll}
+
+Where outages are the central problem, an allocation mechanism needs a way to
+value avoiding them. The Cost of Unserved Energy (COUE), the regulatory analogue
+of Value of Lost Load, provides this. NERSA approved a COUE of
+R91.72/kWh for use in 2020 on a gross-value-added basis
+\cite{nersa2021, minnaar2017}, roughly twenty times the domestic retail tariff
+-- reflecting the general finding in the international literature that lost
+load is valued far above the commodity price of electricity.
+
+An important caveat must be recorded. The same body of work reports a
+substantially lower residential figure -- on the order of R6.77/kWh on a
+household-expenditure basis for 2015 \cite{minnaar2017} -- because the
+economy-wide figure is dominated by industrial and commercial losses. A model
+that applies the economy-wide COUE to household outages therefore overstates
+the household's own valuation, and any result depending on that parameter
+should be tested for sensitivity to it. This review flags the choice as a
+modelling decision requiring explicit defence rather than a settled input.
+
+\subsection{Distributed generation uptake and regulation}
+\label{subsec:lit-sseg}
+
+Rooftop PV has grown rapidly in response to supply insecurity. Registered and
+estimated small-scale embedded generation (SSEG) capacity rose from
+approximately 2.3\,GW in mid-2022 to over 6\,GW by late 2024
+\cite{sapvia2024, csir2025}, with a substantial residential component.
+
+Two regulatory features shape the economics. First, export compensation
+generally requires SSEG registration, which many residential installations do
+not complete, so surplus generation frequently earns nothing. Second,
+residential tariffs are structured to make imported energy comparatively
+expensive \cite{cct2026}. The combination produces exactly the condition
+identified in Section~\ref{sec:lit-selfconsumption} as favourable to sharing:
+if exporting surplus earns nothing while a neighbour is simultaneously paying
+a high import tariff or sitting in darkness, then transferring that surplus
+locally is strictly better for both parties than the status quo. This is the
+economic premise on which the present project rests.
+
+\subsection{Commercial equipment landscape --- to be strengthened}
+\label{subsec:lit-commercial}
+
+% RESEARCH GAP. The author must complete this section with primary sources.
+% Required work, as identified in supervisory discussion:
+%   (i)  Survey the products actually sold by South African suppliers -
+%        ACDC Express and sustainable.co.za were named specifically - to
+%        establish typical residential inverter/UPS/battery configurations,
+%        their capacities and price points.
+%  (ii)  Determine which communication interfaces those units expose, and
+%        what data is readable over them, from manufacturer documentation
+%        rather than secondary sources.
+% Until that is done, the paragraphs below should be treated as provisional.
+
+A credible design must take account of the equipment households actually own.
+Preliminary investigation indicates that residential installations in South
+Africa are typically built around hybrid inverter/charger units paired with
+lithium-iron-phosphate battery banks, supplied through retailers such as ACDC
+Express and sustainable.co.za. Common hybrid inverter families expose a
+Modbus RTU interface over RS-485, through which operational registers
+reporting PV input, battery state, load and grid flow can be read using
+standard function codes, and community-maintained integrations demonstrate
+that such data can be retrieved by a microcontroller.
+
+This account is provisional and is acknowledged as the weakest element of this
+review. It rests on secondary and community sources rather than on
+manufacturer documentation or a systematic product survey, and no verification
+against physical units has been performed. Two specific questions remain open:
+which interfaces are exposed by the units most commonly installed in South
+African homes, and what subset of the quantities this project requires can
+actually be read non-invasively from them. Resolving these is necessary before
+any claim is made about integrating with existing household installations, and
+it is identified here as required further work rather than settled background.
+
+\section{Research gap and positioning}
+\label{sec:lit-gap}
+
+Drawing the strands together, the reviewed literature establishes the
+following. Distributed generation has made local energy sharing both possible
+and economically attractive \cite{chatel2026, chen2022}. Mechanisms for
+allocating shared energy are well developed, spanning full P2P markets
+\cite{sousa2019, zhang2018, tushar2020}, community-based sharing coefficients
+\cite{chatel2026, salazar2025, teixeira2026} and rule-based control
+\cite{huang2025}. Dynamic allocation outperforms static allocation on technical
+grounds \cite{salazar2025, teixeira2026}. Rule-based allocation is transparent
+but not generally optimal \cite{chatel2026}. Fairness can be built into
+allocation by design rather than corrected afterwards \cite{fornier2025}, and
+participation depends on perceived fairness and trust as much as on outcome
+\cite{kalkbrenner2016, koirala2018}.
+
+Four gaps are apparent when this body of work is set against the problem
+addressed here.
+
+\textbf{Grid reliability is assumed.} Almost all of the sharing literature
+assumes the public grid is available, so that failing to receive shared energy
+means paying more rather than going without. Under scheduled load shedding the
+consequence of not receiving energy is qualitatively different, and an
+allocation mechanism that cannot distinguish a household that is merely paying
+more from one that is in darkness is not solving the right problem. Huang et
+al.'s explicit off-grid mode \cite{huang2025} is a partial exception.
+
+\textbf{Settlement is assumed monetary.} Where the export tariff is zero, price
+signals lose their force, and the literature offers comparatively little on
+non-monetary reciprocity-based settlement at household scale.
+
+\textbf{The efficiency--fairness trade-off is asserted rather than
+quantified.} That the two conflict is widely acknowledged
+\cite{fornier2025, reis2022}; how much efficiency a given equity improvement
+costs, under specified conditions, is rarely measured as a continuous
+relationship.
+
+\textbf{The mechanisms are seldom compared on equal terms.} Studies typically
+propose one mechanism and evaluate it against a weak baseline. Direct
+comparison of no-sharing, rule-based and optimisation-based allocation on an
+identical simulated community, scored by identical metrics, is uncommon.
+
+The contribution claimed here is deliberately modest in kind and specific in
+substance. No component of this system is mechanically novel: non-monetary
+credit ledgers, pooled community allocation, rule-based sharing and
+optimisation with a weighted objective all exist in the literature reviewed
+above. What is offered instead is, first, the integration of these components
+under an assumption set the mainstream literature does not adopt --- a small
+number of participants, no monetary settlement, an unreliable grid and no
+enabling regulatory framework --- and second, a quantified efficiency--fairness
+trade-off curve obtained by comparing the three coordination tiers on a common
+simulated community under both normal and load-shedding conditions. The
+supporting hardware prototype validates the measurement and communication
+layer; it does not validate the coordination logic, and no claim is made that
+it does.
+
+% =============================================================================
+% Author checklist before submission:
+%
+% 1. Section 2.10.4 (commercial equipment) must be rewritten from primary
+%    sources: product surveys at ACDC Express and sustainable.co.za, and
+%    manufacturer Modbus register documentation for the specific inverter
+%    families concerned.
+% 2. Confirm bibliographic details for every references.bib entry marked
+%    "% VERIFY" - these were identified by search rather than read from the
+%    PDF, so volume/issue/page/DOI need checking against publisher records.
+% 3. Section 2.9.2 (COUE) - decide and defend which value the model uses, and
+%    report a sensitivity analysis over it.
+% 4. Consider adding a figure in Section 2.4 illustrating the sharing
+%    coefficient concept (Equation 2.1), captioned per the template's Fig. 2.1
+%    example, with a source attribution if adapted from Chatel et al.
+% =============================================================================
