@@ -1,0 +1,204 @@
+# Power Barter — LoRa telemetry packet format
+
+Wire contract between the ESP32-S3 sensing node (`firmware/`, subsystem 4.6)
+and the LoRa gateway (`gateway/`, subsystem 4.8). Version 1.
+
+This document is the authority. `firmware/include/powerbarter_packet.h` and
+`gateway/packet.py` are two implementations of what is written here, and
+`gateway/tests/fixtures/packet_v1.bin` is a byte fixture that both are tested
+against, so the two cannot silently drift apart.
+
+## 1. Design constraints
+
+Raw LoRa, not LoRaWAN (PROJECT_STRUCTURE.md section 4.7), so there is no
+network server imposing a payload format — the format is ours to define, and
+ours to get right.
+
+Three things drive every decision below:
+
+1. **Airtime is the scarce resource.** LoRa time-on-air grows with payload
+   length and, far more steeply, with spreading factor. Airtime costs node
+   battery directly and consumes ISM-band duty-cycle allowance. Every byte
+   is therefore justified rather than convenient — this is why the packet is
+   a packed binary struct and not JSON. The same data as JSON would run
+   roughly 150–200 bytes against 36 here, a 4–5x airtime penalty for zero
+   additional information.
+2. **Packet loss is expected and is itself a measured result.** Section 4.7
+   lists packet loss as a metric to log, which means the format must make
+   loss both *detectable* and *non-destructive*. That is the reason for the
+   sequence number and, more importantly, for cumulative energy counters
+   (section 3.3).
+3. **The node must map onto the simulation's model.** Real measurements are
+   only worth taking if they can be compared against what the model predicts,
+   quantity for quantity. Hence three sense channels matching `p_pv`,
+   `p_batt_charge`/`p_batt_discharge` and `p_load` rather than a single net
+   bus reading (section 3.2).
+
+## 2. Frame layout
+
+36 bytes, little-endian, no padding. Field offsets are fixed; the struct is
+packed and a compile-time assertion pins `sizeof` to 36 so a compiler that
+disagrees fails the build rather than transmitting a subtly different frame.
+
+| Off | Size | Field | Type | Unit / encoding |
+|----:|-----:|-------|------|-----------------|
+| 0  | 1 | `version`          | `uint8`  | Format version. `1` for this document. |
+| 1  | 1 | `flags`            | `uint8`  | Bitfield, see section 4. |
+| 2  | 2 | `node_id`          | `uint16` | Node address, `1`–`65534`. `0` and `65535` reserved. |
+| 4  | 2 | `seq`              | `uint16` | Increments once per transmission, wraps freely. |
+| 6  | 4 | `uptime_s`         | `uint32` | Seconds since node boot. |
+| 10 | 2 | `v_bus_mv`         | `uint16` | DC bus voltage, millivolts. 0 – 65.535 V. |
+| 12 | 2 | `i_pv_ca`          | `int16`  | PV current, centiamps (10 mA). |
+| 14 | 2 | `i_batt_ca`        | `int16`  | Battery current, centiamps. **+ = charging, − = discharging.** |
+| 16 | 2 | `i_load_ca`        | `int16`  | Load current, centiamps. |
+| 18 | 4 | `e_pv_mwh`         | `uint32` | Cumulative PV energy, milliwatt-hours. |
+| 22 | 4 | `e_batt_chg_mwh`   | `uint32` | Cumulative energy *into* the battery, mWh. |
+| 26 | 4 | `e_batt_dis_mwh`   | `uint32` | Cumulative energy *out of* the battery, mWh. |
+| 30 | 4 | `e_load_mwh`       | `uint32` | Cumulative load energy, mWh. |
+| 34 | 1 | `soc_pct2`         | `uint8`  | State of charge in 0.5 % steps (0–200). `255` = unknown. |
+| 35 | 1 | `temp_c`           | `int8`   | Board temperature, °C. `-128` = unavailable. |
+
+Little-endian is chosen because both ends are already little-endian — Xtensa
+on the ESP32-S3, x86-64 on the gateway — so neither side pays for byte
+swapping. This is recorded explicitly because it is exactly the kind of
+assumption that silently breaks if a big-endian gateway ever appears.
+
+## 3. Why the fields are what they are
+
+### 3.1 Currents are signed; voltage is not
+
+Only the battery genuinely reverses direction, but all three currents are
+`int16`. A negative PV or load reading is physically meaningless and that is
+precisely the point: it is a *sensor fault signature*. Encoding them as
+unsigned would silently wrap a miswired shunt into a huge positive reading,
+where signed encoding surfaces it as an obviously-wrong negative number the
+gateway can reject.
+
+Centiamps (10 mA) rather than milliamps gives ±327.67 A of range instead of
+±32.767 A. At 1 mA the resolution would be 0.024 W on a 24 V bus — far below
+sensor accuracy, so it would be spending a bit of range on precision the
+hardware cannot deliver. At 10 mA the quantisation is 0.24 W on a 24 V bus,
+comfortably under INA226 accuracy, and the range now covers any plausible
+household DC bus.
+
+One bus voltage is sent, not three. On a common DC bus the three channels
+share a rail, so three voltages would be three measurements of one quantity
+for 4 extra bytes. **Caveat worth knowing:** if an MPPT controller sits
+between the panel and the bus, panel-side voltage differs from bus voltage.
+We measure at the bus, post-MPPT, which is the correct place for power
+accounting — but it means `i_pv * v_bus` is power *delivered to the bus*, not
+power produced at the panel. Panel-side efficiency is out of scope.
+
+### 3.2 Three channels, matching the simulation
+
+`p_pv`, `p_batt_charge`, `p_batt_discharge`, `p_load` are all columns the
+simulation already produces per household (`simulation/community.py`,
+`AGGREGATE_COLUMNS`). Measuring the same three channels means a deployed node
+produces rows directly comparable with simulated ones, which is what makes
+hardware validation a real result rather than a separate unconnected artifact.
+
+Battery charge and discharge are carried as two separate accumulators rather
+than one signed net figure. A single net counter would make round-trip
+efficiency unrecoverable — 1 kWh in and 1 kWh out is indistinguishable from
+nothing happening. Two counters keep both halves, which is what any battery
+efficiency analysis needs.
+
+Grid import/export has no channel because there is no grid on the DC side in
+this project's framing (section 4.6 is explicit that the node does not touch
+AC mains). Grid exchange happens through the inverter/charger, on the far
+side of the boundary this node measures.
+
+### 3.3 Cumulative energy counters, not per-interval deltas
+
+This is the most important decision in the format.
+
+If the node sent "energy since last packet", every lost packet would
+permanently destroy that interval's energy — the totals could never be
+reconstructed, and since packet loss is a *thing we are deliberately
+measuring*, the format would corrupt the very dataset it is meant to produce.
+
+Cumulative counters are loss-tolerant instead: the gateway derives interval
+energy as `E(n) − E(n−1)`, and if packets are missed, the next successful
+packet's delta simply spans the gap. Total energy stays correct through
+arbitrary loss. This is the same reasoning behind cumulative counters in
+utility meters and SNMP.
+
+`uint32` in mWh gives 4.29 GWh before wrapping — about 980 years at a
+continuous 500 W. Wrap is therefore only reachable via counter reset, which
+is what `FLAG_COUNTER_RESET` exists to signal (section 4). The gateway must
+still handle wrap defensively rather than trusting this arithmetic.
+
+Because counters are cumulative and reset on reboot, `uptime_s` is included:
+it lets the gateway distinguish "node rebooted, counters restarted from zero"
+from "counters genuinely went backwards", which would otherwise look
+identical.
+
+### 3.4 Sequence number
+
+Without it, packet loss is unmeasurable — you cannot count what never
+arrived. `uint16` wraps every 65,536 transmissions, which at the 60 s cadence
+is about 45 days; the gateway must treat sequence comparison as modular
+rather than absolute.
+
+`seq` counts *transmissions*, not successful receptions, so gateway-side loss
+rate is `1 − received / expected` over a sequence window.
+
+### 3.5 No application-level CRC
+
+The LoRa PHY already appends a hardware CRC-16 and RadioLib rejects failed
+frames before the application sees them, so an application CRC would re-check
+a property already guaranteed and cost 2 bytes to do it. The `version` byte
+covers the different failure this would otherwise catch — a well-formed frame
+from a node running an older format — by making that mismatch explicit rather
+than a silent misparse.
+
+## 4. Flags
+
+| Bit | Name | Meaning |
+|----:|------|---------|
+| 0 | `FLAG_COUNTER_RESET`   | Energy counters restarted this boot; deltas across this packet are invalid. |
+| 1 | `FLAG_PV_FAULT`        | PV channel read failed or returned implausible values. |
+| 2 | `FLAG_BATT_FAULT`      | Battery channel read failed. |
+| 3 | `FLAG_LOAD_FAULT`      | Load channel read failed. |
+| 4 | `FLAG_LOW_BATTERY`     | Node's own supply is low. |
+| 5 | `FLAG_TIME_UNSYNCED`   | Node has no wall-clock reference; `uptime_s` is all it has. |
+| 6–7 | reserved             | Must be 0. |
+
+Per-channel fault flags exist so a partial sensor failure degrades one
+channel instead of invalidating the whole packet — the other two channels
+remain trustworthy and should still be recorded.
+
+## 5. Airtime and duty cycle
+
+Time-on-air for a 36-byte payload at 125 kHz bandwidth, coding rate 4/5,
+8-symbol preamble, explicit header (approximate):
+
+| SF | Airtime | Duty cycle @ 60 s | Within 1 % ISM limit? |
+|---:|--------:|------------------:|-----------------------|
+| 7  | ~72 ms  | 0.12 % | yes |
+| 8  | ~133 ms | 0.22 % | yes |
+| 9  | ~236 ms | 0.39 % | yes |
+| 10 | ~452 ms | 0.75 % | yes, with little margin |
+| 11 | ~985 ms | 1.64 % | **no** |
+| 12 | ~1.81 s | 3.02 % | **no** |
+
+At the chosen 60 s cadence, SF7–SF10 are usable and SF11/SF12 exceed a 1 %
+duty-cycle allowance. Since the range sweep in section 4.7 explicitly wants
+to test spreading factor as a variable, **the sweep must lengthen the
+interval at SF11/SF12 rather than hold 60 s throughout** — otherwise the
+long-range configurations are non-compliant, and the range result obtained
+from them is not one that could be deployed.
+
+These figures are computed from the standard LoRa airtime formula and should
+be confirmed against measurement once hardware is in hand; they are a design
+guide, not measured values.
+
+## 6. Versioning
+
+`version` is byte 0 so that it can be read before anything else is trusted. A
+gateway receiving an unknown version must discard the frame and count it,
+never attempt a partial parse — field offsets are not guaranteed stable
+across versions.
+
+Changing any field's size, order, unit, or meaning requires incrementing
+`version`. Adding a flag bit does not.
