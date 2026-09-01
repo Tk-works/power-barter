@@ -33,7 +33,8 @@ def clearsky_pv_profile(n_steps: int, dt_h: float, date: str, capacity_kw: float
                          lat: float = CAPE_TOWN_LAT, lon: float = CAPE_TOWN_LON,
                          tz: str = CAPE_TOWN_TZ, tilt: float = None, azimuth: float = 0,
                          temp_air_c: tuple = (12, 24), noct_c: float = 45.0,
-                         gamma_pdc: float = -0.003) -> np.ndarray:
+                         gamma_pdc: float = -0.003,
+                         clearsky_index=None) -> np.ndarray:
     """
     PV DC power (kW) for a `capacity_kw` array over `n_steps` starting at
     midnight on `date`, using pvlib's clear-sky model + PVWatts DC model.
@@ -44,6 +45,20 @@ def clearsky_pv_profile(n_steps: int, dt_h: float, date: str, capacity_kw: float
     diurnal ambient temperature range used only to estimate cell heating - a
     placeholder until real weather data is wired in; it does not affect the
     irradiance calculation itself.
+
+    clearsky_index optionally applies cloud. It is a per-step multiplier
+    k(t) = GHI_actual/GHI_clearsky, typically from
+    cloud_model.synthesize_clearsky_index(); a scalar is also accepted. It is
+    applied to plane-of-array irradiance *before* the temperature and PVWatts
+    steps, so that reduced irradiance correctly reduces cell temperature too
+    (which slightly raises efficiency) rather than just scaling output power.
+    Values above 1.0 are permitted and physically meaningful - see
+    cloud_model's note on cloud-edge enhancement.
+
+    Default is None, meaning clear sky, so every existing caller and every
+    committed Phase 3/4/5 sweep artifact reproduces unchanged. Cloud is opt-in
+    precisely because introducing it silently would invalidate those results
+    against their tagged snapshots.
     """
     import pvlib
     from pvlib.location import Location
@@ -64,6 +79,17 @@ def clearsky_pv_profile(n_steps: int, dt_h: float, date: str, capacity_kw: float
         dni=clearsky["dni"], ghi=clearsky["ghi"], dhi=clearsky["dhi"],
     )
     poa_global = poa["poa_global"].clip(lower=0).to_numpy()
+
+    if clearsky_index is not None:
+        k = np.asarray(clearsky_index, dtype=float)
+        if k.ndim == 0:
+            k = np.full(n_steps, float(k))
+        elif len(k) != n_steps:
+            raise ValueError(
+                f"clearsky_index has length {len(k)}, expected {n_steps}")
+        if np.any(k < 0):
+            raise ValueError("clearsky_index must be non-negative")
+        poa_global = np.clip(poa_global * k, 0, None)
 
     hours = np.arange(n_steps) * dt_h
     hod = hours % 24
