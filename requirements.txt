@@ -16,5 +16,7 @@ requests   # NASA POWER real-irradiance fetch (optional, needs unrestricted inte
 # streamlit
 
 # Phase 8 (backend/API)
-# fastapi
-# uvicorn
+fastapi
+uvicorn[standard]
+websockets       # WebSocket support for /ws/live
+httpx            # test client for backend/tests (FastAPI TestClient)
