@@ -35,3 +35,9 @@ dist/
 data/*.csv
 data/*.zip
 !data/.gitkeep
+
+# Backend runtime database (regenerated on startup - replay or real telemetry)
+backend/*.db
+backend/*.db-journal
+backend/*.db-wal
+backend/*.db-shm
