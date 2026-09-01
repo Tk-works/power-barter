@@ -44,6 +44,37 @@
 
 - Supervisor hoped to schedule a group meeting with all BSE4022 students they supervise (timing was still uncertain — "so tricky finding time").
 
+## Meeting 2 — date not recorded
+
+Notes below are from a ChatGPT summary of the transcript (paraphrased, not verbatim quotes — treat wording as approximate; only decisions and concrete numbers are carried into PROJECT_STRUCTURE.md).
+
+### Scope decision (confirms, doesn't change, Meeting 1's split)
+
+- Physical build stays bounded to sensing + comms: ESP32-S3, current/voltage sensing, LoRa. The DC bus/grid/AC-DC interface side stays simulated — supervisor explicitly agreed simulating it is acceptable and said real grid feedback/export can be left as future work if it's too much.
+- **New safety reasoning for why grid-side stays simulated**: a real inverter/converter connected to AC would need to lock onto grid phase; connecting mismatched AC sources can cause serious electrical problems. This is a concrete reason, not just a scope-trim convenience — recorded in PROJECT_STRUCTURE.md's out-of-scope list.
+
+### New: programmable/emulated PV source
+
+- Biggest new idea from this meeting. Instead of a real panel + real weather, build or buy a controllable source that plays back voltage/power profiles (sunny / cloud / cloud passes / partial shading) into the sensing node.
+- Two implementation routes discussed:
+  - **A — bench/programmable power supply**, if one is available to use as-is.
+  - **B — low-cost custom circuit**: ESP32 → DAC → transistor/MOSFET stage → controlled DC output. Supervisor floated a small dedicated PCB for this, or reusing a cheap PC power supply rather than buying specialist equipment.
+- Supervisor called this "potentially publishable" — a controlled, repeatable lab representation of PV behaviour instead of depending on actual weather.
+- Possible collaboration: a PhD student is already working on a programmable/emulated PV feed; connecting could be mutually useful. Not confirmed, worth a follow-up email.
+
+### Node count
+
+- Discussed needing **up to three ESP32-S3 nodes** for the physical-layer demo (start with one working end-to-end, then expand). Supervisor agreed and offered to source **two additional boards outside the project budget**.
+
+### Explicitly deprioritised
+
+- **RTL-SDR** to inspect the LoRa PHY/RF waveform directly — supervisor called this extraneous/optional. Don't let it distract from getting the LoRa link itself working.
+
+### Logistics
+
+- Possible move to a different lab, subject to lab manager approval — supervisor to email about access.
+- Meeting availability: Tuesdays, roughly 11:00–13:30, arrange by email.
+
 ## Pre-recording notes (your own, from before the recording started)
 
 - Possibly attach to / read from a UPS — open question is *what* to read from it.
