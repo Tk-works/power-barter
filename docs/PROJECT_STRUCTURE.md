@@ -17,7 +17,8 @@ A DC-side household energy model + community simulation engine that compares ene
 4. Coordination engine: no-sharing baseline, rule-based barter, one parametrised optimisation engine (γ = 0 → efficiency benchmark, γ > 0 → fairness-aware)
 5. Points ledger / settlement layer
 6. Dashboard: community / household / barter / alerts (including ghost-load / abnormal-consumption detection)
-7. ESP32-S3 sensing node measuring the DC bus (battery/PV side), not AC mains
+7. ESP32-S3 sensing node measuring the DC bus (battery/PV side), not AC mains — one node working end-to-end first, then expand toward two-three nodes (supervisor is sourcing two additional boards outside the project budget, per Meeting 2)
+7a. Programmable/emulated PV source feeding the sensing node's PV channel in the lab, so PV profiles (sunny, cloud, cloud passing, partial shading) are repeatable rather than dependent on actual weather — see subsystem 4.11. Agreed with supervisor at Meeting 2; not in the original brief.
 8. LoRa communication: node → gateway
 9. Gateway/server/database
 10. LoRa performance testing: range, RSSI, SNR, packet loss, latency
@@ -39,7 +40,7 @@ A DC-side household energy model + community simulation engine that compares ene
 **Out of scope — explicitly, per supervisor:**
 - Designing or building an inverter, UPS, or physical switch box from scratch (COTS units with a data interface are fine, and expected if the item 20 stretch goal is pursued — see `docs/sw5_prior_correspondence.md`)
 - Connecting to or testing on a real housing estate
-- Any physical AC-side control
+- Any physical AC-side control, including real grid synchronisation — a real inverter/converter connected to AC mains would need to lock onto grid phase, and connecting mismatched AC sources can cause serious electrical problems. Simulate this side rather than build it (confirmed explicitly at Meeting 2); not just a scope-trim convenience, a safety-driven boundary.
 
 ## 3. Architecture
 
@@ -51,10 +52,17 @@ A DC-side household energy model + community simulation engine that compares ene
             v                         v                         v
     SENSING & COMMS            SIMULATION ENGINE           RESEARCH LAYER
    (physical validation)       (community-scale)         (product/protocol
-            |                         |                     survey, design
-      ESP32-S3 node            Households (N)               factors)
-      DC current/voltage     PV / Load / Battery / Grid
-      sensing                Real + synthetic data
+            ^                         |                     survey, design
+      PV Emulator               Households (N)               factors)
+   (programmable/scripted    PV / Load / Battery / Grid
+    sunny/cloud/shading       Real + synthetic data
+    profiles - lab-only,            |
+    Meeting 2)                      |
+            |                       |
+            v                       |
+      ESP32-S3 node                 |
+      DC current/voltage            |
+      sensing                       |
       LoRa TX                       |
             |                       |
             v                       v
@@ -110,13 +118,23 @@ These tiers are built as interchangeable mechanisms, not a linear replacement ch
 
 **4.6 Sensing node** — XIAO ESP32-S3 + current/voltage sensing on the DC bus + LoRa transceiver. Pipeline: acquisition → filtering → `P = VI` → energy accumulation (`E = ∫P dt`) → packet formation → LoRa TX → sleep. Deliberately does not touch AC mains or attempt inverter integration — that survey work (section 2, item 1) tells you what's realistic to read non-invasively if you go there at all.
 
-**4.7 LoRa link** — raw LoRa (not LoRaWAN, unless a reason emerges to need it). Parameters to sweep: spreading factor, bandwidth, coding rate, TX power, packet size. Metrics to log: RSSI, SNR, packet loss, range, latency, node energy consumption per transmission.
+**4.7 LoRa link** — raw LoRa (not LoRaWAN, unless a reason emerges to need it). Parameters to sweep: spreading factor, bandwidth, coding rate, TX power, packet size. Metrics to log: RSSI, SNR, packet loss, range, latency, node energy consumption per transmission. Duty-cycle constraint from the packet format: at the default 36-byte/60s cadence, SF11/SF12 exceed a 1% ISM duty-cycle allowance (see `docs/PACKET_FORMAT.md` section 5) — the sweep must lengthen the interval at those spreading factors, not hold 60s throughout. RTL-SDR inspection of the raw PHY waveform was floated by the supervisor at Meeting 2 as an option — explicitly low-priority/optional, don't let it distract from getting the link itself working.
 
 **4.8 Gateway / server / database** — gateway receives LoRa packets, forwards to a FastAPI server, which writes to SQLite (Postgres only if SQLite genuinely becomes a bottleneck, which is unlikely at this scale) and exposes the same API the simulation and dashboard consume.
 
 **4.9 Forecasting (stretch)** — moving average or simple regression on PV/load, feeding the scheduling feasibility check. No ML beyond this unless the deterministic core, ledger, and at least the rule-based + one optimisation comparison are already done and written up.
 
 **4.10 Scheduling (stretch)** — household submits `energy request + date/time + amount + priority`; system checks against PV/battery/load forecast + existing commitments to estimate feasibility.
+
+**4.11 PV emulator** — added at Meeting 2, not in the original brief. A controllable DC source feeding the sensing node's PV channel with scripted or programmed voltage/power profiles (sunny, cloud, cloud passing, partial shading), so the physical demo is repeatable in a lab rather than dependent on actual weather. Numbered out of signal-flow order deliberately (see section 3's diagram for where it actually sits — upstream of 4.6) so adding it doesn't renumber any existing cross-referenced subsystem.
+
+Two implementation routes, not mutually exclusive — start with whichever is available:
+- **Route A — bench/programmable power supply.** If one is accessible, this is close to zero build effort: script the profiles as a sequence of voltage/current setpoints. Preferred starting point if the lab has one.
+- **Route B — low-cost custom circuit.** ESP32 → DAC → transistor/MOSFET stage → controlled DC output, as a small dedicated PCB. More build effort, but the piece the supervisor called "potentially publishable" — a controlled, repeatable lab representation of PV behaviour instead of hoping for suitable weather. Possible collaboration with a PhD student already doing related emulated-PV work (unconfirmed, follow up by email).
+
+**Design caveat worth deciding early, before committing to a circuit**: a real PV panel's I-V curve has a knee — current stays roughly constant as voltage varies, until it collapses sharply near the max-power point. A plain DAC-into-a-transistor stage naturally behaves as a voltage source, not that curve shape. A scripted step profile (sunny → cloud → recovers) is achievable either way and is probably sufficient for validating the sensing/comms pipeline. Reproducing the I-V knee itself — so the emulator also behaves correctly *under a varying load*, not just at open circuit — is a materially harder circuit problem and is what would make Route B closer to the "publishable" framing. Decide which one is actually being promised before scoping the build.
+
+Feeds subsystem 4.6 (sensing node) directly; does not appear in the coordination engine or simulation — it exists purely to make the physical demo's PV input controllable.
 
 ## 5. Tech stack
 
@@ -133,6 +151,8 @@ These tiers are built as interchangeable mechanisms, not a linear replacement ch
 ```
 power-barter/
   firmware/            ESP32-S3 sensing node (PlatformIO or Arduino sketch)
+  hardware/
+    pv_emulator/        PV emulator design notes, DAC/MOSFET circuit if Route B is built
   gateway/              LoRa gateway service
   backend/
     app/
@@ -158,7 +178,7 @@ power-barter/
 4. Rule-based barter: surplus/deficit detection → allocation → exchange → points → ledger
 5. Optimisation engine with γ knob (efficiency ↔ fairness), reproduces baseline + rule-based as reference points
 6. Dashboard wired to simulation output (community/household/barter/alerts, incl. ghost-load)
-7. Physical sensing node: ESP32-S3 DC-side sensing → LoRa TX
+7. Physical sensing node: ESP32-S3 DC-side sensing → LoRa TX, fed by a programmable/emulated PV source in the lab (subsystem 4.11), not a real panel — one node working end-to-end first, then expand toward two-three nodes
 8. Gateway/server/database receiving real node data, feeding the same dashboard
 9. Validation: sensor accuracy vs. reference meter, LoRa range/RSSI/SNR/packet loss/latency, node power budget
 10. Comparative results write-up: no-sharing vs. rule-based vs. optimised-efficiency vs. optimised-fair, plus scalability sweep
