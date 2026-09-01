@@ -21,6 +21,7 @@ Run from the repo root: python -m simulation.barter_sweep
 
 import os
 import time
+import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
@@ -30,7 +31,10 @@ from simulation.community import Community
 from simulation.household_classes import build_community_configs
 from simulation.baseline import scaled_class_mix
 from simulation.loadshedding import zone_schedules
-from simulation.metrics import community_metrics, jains_fairness_index, gini_coefficient
+from simulation.metrics import (
+    community_metrics, jains_fairness_index, gini_coefficient,
+    household_cost_with_voll,
+)
 from simulation.barter import (
     classify_surplus_deficit, rule_based_allocate, settle,
     settled_to_community_result, points_ledger, final_points_balance,
@@ -102,7 +106,17 @@ def _build_grid_schedule(scenario: str, configs, n_steps: int, dt_h: float):
 
 
 def run_barter_sweep(household_counts=(5, 10, 20, 50), dt_h: float = 5 / 60,
-                      date: str = "2024-06-15", seed: int = 42) -> pd.DataFrame:
+                      date: str = "2024-06-15", seed: int = 42,
+                      mechanisms=None) -> pd.DataFrame:
+    """
+    `mechanisms` defaults to the MECHANISMS registry above. Phase 5.5 passes
+    an extended registry (see optimization_sweep.py) rather than mutating
+    MECHANISMS, so this file keeps producing exactly the Phase 4 artifact it
+    always did while the same sweep loop serves both phases - the
+    interchangeability convention in PROJECT_STRUCTURE.md section 9.
+    """
+    if mechanisms is None:
+        mechanisms = MECHANISMS
     n_steps = int(24 / dt_h)
     rows = []
 
@@ -119,10 +133,28 @@ def run_barter_sweep(household_counts=(5, 10, 20, 50), dt_h: float = 5 / 60,
                                         grid_schedule=grid_schedule)
             sim_elapsed = time.perf_counter() - start
 
-            for mechanism, pipeline in MECHANISMS.items():
+            # Baseline for "net benefit": every mechanism is measured against
+            # the same untouched simulation, so the benefit columns below are
+            # comparable across mechanisms and not just within one.
+            baseline_voll = {n: household_cost_with_voll(df, dt_h)
+                             for n, df in result.per_household.items()}
+
+            for mechanism, pipeline in mechanisms.items():
                 start = time.perf_counter()
                 mech_result, extra = pipeline(result, dt_h)
                 mech_elapsed = time.perf_counter() - start
+
+                # Net benefit vs. no-sharing, VoLL-priced - the quantity
+                # Phase 5's optimiser actually equalises, computed here for
+                # every mechanism so the evaluation matrix compares them on
+                # one fairness basis. For no_sharing this is identically zero
+                # (nothing happened), which reads as perfectly "equal" - true
+                # but vacuous, and worth reading as "no benefit to distribute"
+                # rather than as a fairness win.
+                benefit = np.array([
+                    baseline_voll[n] - household_cost_with_voll(df, dt_h)
+                    for n, df in mech_result.per_household.items()
+                ])
 
                 m = community_metrics(mech_result, dt_h)
                 rows.append({
@@ -140,6 +172,13 @@ def run_barter_sweep(household_counts=(5, 10, 20, 50), dt_h: float = 5 / 60,
                     "transfer_loss_kwh": extra["transfer_loss_kwh"],
                     "fairness_jain_points": extra["fairness_jain_points"],
                     "fairness_gini_points": extra["fairness_gini_points"],
+                    "community_cost_voll_r": sum(
+                        household_cost_with_voll(df, dt_h)
+                        for df in mech_result.per_household.values()),
+                    "benefit_total_r": float(benefit.sum()),
+                    "benefit_std_r": float(benefit.std()),
+                    "fairness_jain_benefit": jains_fairness_index(benefit),
+                    "fairness_gini_benefit": gini_coefficient(benefit),
                     "computation_time_s": sim_elapsed + mech_elapsed,
                 })
 
