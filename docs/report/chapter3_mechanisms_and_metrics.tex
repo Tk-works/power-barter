@@ -1,0 +1,538 @@
+% =============================================================================
+% Chapter 3 - Coordination Mechanisms and Evaluation Metrics
+% Power Barter: LoRa-Based Distributed PV Monitoring and Power Barter
+% Management System for Community Microgrids
+%
+% Drop into the report template as chapter 3 (after the literature review).
+% Requires references.bib and an IEEE bibliography style, same as chapter 2:
+%     \bibliographystyle{IEEEtran}
+%     \bibliography{references}
+%
+% This chapter documents, precisely and with formulas, how the two
+% coordination mechanisms implemented in simulation/barter.py and
+% simulation/optimization.py actually work, and how every metric reported in
+% the Phase 3-5 comparison tables (simulation/metrics.py) is defined. It is
+% written directly from the source code and its docstrings, not from memory
+% or a generic textbook treatment - every formula here is the formula that
+% runs.
+% =============================================================================
+
+\chapter{Coordination Mechanisms and Evaluation Metrics}
+\label{ch:mechanisms}
+
+\section{Overview}
+\label{sec:mech-overview}
+
+Three coordination mechanisms are compared in this project, all operating on
+the same underlying community: households simulated independently first
+(Chapter~1's DC-bus household model -- PV, load, battery, grid), producing an
+independent outcome for each household at every timestep. A mechanism then
+decides whether, and how, surplus at one household is routed to cover deficit
+at another.
+
+\begin{itemize}
+  \item \textbf{No-sharing} -- the identity mechanism. Households are scored
+    exactly as independently simulated. This is the reference baseline every
+    other mechanism is measured against.
+  \item \textbf{Rule-based barter} (\S\ref{sec:mech-rulebased}) -- a fixed,
+    transparent, pooled pro-rata allocation rule. No optimisation; the split
+    is computed by a closed-form formula every timestep.
+  \item \textbf{Optimisation-based} (\S\ref{sec:mech-optimisation}) -- a
+    per-timestep numerical solve that minimises a cost-plus-fairness
+    objective, with a single tunable parameter $\gamma$ that trades
+    efficiency off against fairness.
+\end{itemize}
+
+All three produce output in the same shape -- each household's received and
+given power at every timestep -- so every metric in
+\S\ref{sec:mech-metrics} is computed identically regardless of which
+mechanism produced the numbers. This is a deliberate interface convention
+(a shared \texttt{MECHANISMS} registry keyed by name), not an incidental
+similarity: it is what makes the Phase 3/4/5 comparison tables and figures
+apples-to-apples rather than three separately-scored experiments.
+
+\section{Rule-Based Barter Mechanism}
+\label{sec:mech-rulebased}
+
+\subsection{Design philosophy}
+
+Community energy market designs broadly split into \emph{full peer-to-peer}
+(bilateral trades between named households, typically with price discovery)
+and \emph{pooled} (community-based) designs, where each household trades
+against a shared pool rather than a counterparty~\cite{sousa2019}. The
+rule-based mechanism implemented here is the pooled kind: every household
+still covers its own load from its own PV and battery first, unchanged from
+the independent simulation, and only the \emph{residual} surplus or deficit
+enters a shared pool that is redistributed by a fixed proportional rule. This
+mirrors the static/dynamic ``allocation key'' concept used for real
+renewable-energy-community billing, and is the standard simple baseline more
+sophisticated peer-to-peer mechanisms are benchmarked against in the
+literature.
+
+The specific rule -- each participant's share of the pool proportional to its
+own metered need at that instant -- is a \emph{dynamic pro-rata key}, adapted
+from how European renewable energy communities settle shared production from
+a single producer to many consumers~\cite{chatel2026}. This system has many
+simultaneous producers (any household in surplus) and many simultaneous
+consumers (any household in deficit) at once, so the same key is applied
+\emph{symmetrically} on both sides -- a two-sided extension of the
+single-producer literature case.
+
+The mechanism is built from four sub-components, run in sequence every
+timestep: classification, allocation, settlement, and a points ledger.
+
+\subsection{Sub-component 1: surplus/deficit classification}
+
+Each household's independently-simulated outcome is split into what it has
+available to share (its \emph{surplus}) and what it still needs covered (its
+\emph{deficit}):
+\begin{align}
+  \text{surplus}_i(t) &= p_{\text{export},i}(t) + p_{\text{curt},i}(t) + p_{\text{shareable},i}(t) \\
+  \text{deficit}_i(t) &= p_{\text{import},i}(t) + p_{\text{unmet},i}(t)
+\end{align}
+where $p_{\text{export}}$ and $p_{\text{import}}$ are grid export/import,
+$p_{\text{curt}}$ is PV generation that had to be curtailed (grid down,
+battery full), and $p_{\text{unmet}}$ is load that could not be covered
+(grid down, battery empty). Curtailed PV and unmet demand are included
+deliberately: during a load-shedding outage, a household with curtailed PV
+still has real spare power a neighbour could use even though the grid cannot
+carry it -- restricting classification to grid import/export alone would make
+the barter engine blind precisely when sharing matters most.
+
+$p_{\text{shareable},i}(t)$ is battery power a household is voluntarily
+lending, over and above its own reserve, computed by Chapter~1's household
+model as
+\begin{equation}
+  p_{\text{shareable},i}(t) = \min\!\Big(\text{SoC}_i(t) - R_i,\; \tfrac{1}{3}\text{SoC}_i(t)\Big)^{+} \big/ \Delta t,
+\end{equation}
+capped by remaining discharge headroom, where $R_i$ is a reserve floor sized
+to the household's own expected need for the rest of the simulated horizon
+(any announced grid-down window, plus its evening-peak load). This is a
+genuinely separate source from curtailed PV -- it is energy the household
+chooses to lend, not an involuntary surplus -- and is capped at a third of
+current charge so that no household commits more of its battery to the
+community than it can spare in one step, regardless of how far above its
+reserve it sits.
+
+\subsection{Sub-component 2: the allocation rule}
+
+Let $S(t) = \sum_i \text{surplus}_i(t)$ and $D(t) = \sum_i \text{deficit}_i(t)$
+be the total community surplus and deficit at timestep $t$, and let $\eta$ be
+the round-trip transfer efficiency of the local DC interconnect (default
+$\eta = 0.95$, representing real bidirectional DC-DC converter and cable
+losses). Energy is lost in transit, so what receivers can actually be given
+is capped by what survives the transfer:
+\begin{align}
+  \text{deliverable}(t) &= \min\big(\eta\, S(t),\, D(t)\big) \\
+  \text{drawn}(t) &= \text{deliverable}(t) / \eta
+\end{align}
+Two regimes are handled explicitly, because what a priority weight $w_i(t)$
+is allowed to affect differs between them:
+
+\paragraph{Full coverage} ($\eta S(t) \ge D(t)$): enough surplus reaches
+everyone, so every deficit household simply receives its own full deficit --
+there is no rationing decision, so a priority weight has (correctly) no
+effect here.
+\begin{align}
+  \text{received}_i(t) &= \text{deficit}_i(t) \\
+  \text{given}_i(t) &= \frac{\text{surplus}_i(t)}{S(t)} \cdot \frac{D(t)}{\eta}
+\end{align}
+Surplus households each contribute their pro-rata share of $D(t)/\eta$ --
+slightly more than the raw deficit, because the givers collectively absorb
+the transfer loss.
+
+\paragraph{Shortfall} ($\eta S(t) < D(t)$): every surplus household gives
+everything it has, and the scarce $\eta S(t)$ that arrives is rationed by
+weighted pro-rata share -- the only regime where a priority weight actually
+matters, which is the correct behaviour: a household cannot be prioritised to
+more energy than physically exists.
+\begin{align}
+  \text{given}_i(t) &= \text{surplus}_i(t) \\
+  \text{received}_i(t) &= \min\!\left( \frac{w_i(t)\,\text{deficit}_i(t)}{\sum_j w_j(t)\,\text{deficit}_j(t)} \cdot \eta S(t),\;\; \text{deficit}_i(t) \right)
+\end{align}
+$w_i(t)$ defaults to $1$ for every household at every step -- plain pro-rata
+is the $w=1$ special case of the same formula, not a separate code path. It
+exists as a hook for a household to declare elevated need for a specific
+window (e.g.\ ``I have visitors this evening'') without requiring a full
+bidding/auction mechanism.
+
+At $\eta = 1$ this reduces exactly to lossless $\min(S, D)$ market clearing.
+The mechanism is a fixed, transparent rule -- it does not optimise anything,
+and by design it can concentrate benefit on households with favourable
+load/generation timing or larger capacity. This limitation is exactly why the
+optimisation-based mechanism (\S\ref{sec:mech-optimisation}) exists as a
+separate, later tier rather than a replacement: the rule-based mechanism is
+deliberately kept simple so it remains a literature-faithful, easily-explained
+baseline.
+
+\subsection{Sub-component 3: settlement}
+
+The allocation is applied \emph{ex post} onto each household's independently
+simulated timeseries. Received energy displaces grid import (if the household
+is connected that step) or reduces unmet demand (if it is not); a household
+never has both nonzero in the same step. Given energy is drawn first from
+whatever was otherwise going to be exported or curtailed (``free'' in the
+sense that it would have gone unused either way), and only once that is
+exhausted, from the household's own battery -- recorded as an increase to
+that step's battery discharge, since lending to a neighbour is a real,
+additional discharge event distinct from the household's own consumption.
+
+This ex-post design is not a shortcut around the literature; it matches how
+real Virtual Net Billing schemes work, where a distribution system operator
+records individual production and consumption and applies allocation
+coefficients after the fact for settlement purposes~\cite{chatel2026}. One
+consequence, stated plainly: received energy is never banked into the
+receiving household's own battery, and a battery that lends charge in one
+step does not have its state of charge retroactively reduced for its own
+later steps in the record -- the multi-step consequence of lending is
+therefore a known, bounded approximation, not a bookkeeping error.
+
+The settled outcome satisfies an extended version of the Chapter~1 bus-power
+balance, with two extra terms for shared energy:
+\begin{equation}
+  p_{pv,i} + p_{\text{import},i} + p_{\text{batt-dis},i} + p_{\text{unmet},i} + p_{\text{received},i}
+  = p_{load,i} + p_{\text{export},i} + p_{\text{batt-chg},i} + p_{\text{curt},i} + p_{\text{given},i}
+\end{equation}
+verified to hold (to floating-point tolerance) at every household and every
+timestep. Community-wide, $\sum_i \text{given}_i(t) - \sum_i \text{received}_i(t)
+= (1-\eta)\sum_i \text{given}_i(t)$ is not an imbalance but a genuine physical
+loss -- see \emph{transfer loss} in \S\ref{sec:mech-metrics}.
+
+\subsection{Sub-component 4: points ledger}
+
+A non-monetary running credit tracks reciprocity over time:
+\begin{equation}
+  \text{Points}_i(t) = k \cdot \big(\text{given}_i(t) - \text{received}_i(t)\big) \cdot \Delta t, \qquad
+  \text{Balance}_i(T) = \sum_{t \le T} \text{Points}_i(t)
+\end{equation}
+with $k = 1$ point per kWh by default -- deliberately not tied to Rand, so it
+reads as a community-internal credit rather than a second currency. At
+$\eta = 1$ the ledger is exactly zero-sum across the community; at
+$\eta < 1$ it drifts slowly positive, by exactly $k$ times the cumulative
+transfer loss. This is not corrected for: a giving household is credited for
+everything it actually supplied, including the portion lost in transit, and a
+receiving household is only ever debited for what it actually received.
+
+\section{Optimisation-Based Mechanism}
+\label{sec:mech-optimisation}
+
+\subsection{Objective}
+
+The optimisation mechanism replaces the rule-based allocation's closed-form
+formula with a per-timestep numerical solve. Community cost, priced to
+include the value of lost load, is
+\begin{equation}
+  C_{\text{community}}(t) = \sum_i \Big[
+    \tau_{\text{import}}\, p_{\text{import},i}(t)
+    - \tau_{\text{export}}\, p_{\text{export},i}(t)
+    + \text{VoLL} \cdot p_{\text{unmet},i}(t)
+  \Big] \cdot \Delta t
+\end{equation}
+and each household's net benefit from the mechanism, relative to receiving
+nothing, is
+\begin{equation}
+  \text{benefit}_i = \text{cost}^{\text{VoLL}}_{i,\text{baseline}} - \text{cost}^{\text{VoLL}}_{i,\text{actual}}
+\end{equation}
+(both priced with VoLL -- see \S\ref{sec:mech-metrics}). The mechanism
+minimises, over the whole simulated horizon,
+\begin{equation}
+  C_{\text{community}} + \gamma \cdot \Phi(\text{benefit}_1, \ldots, \text{benefit}_N)
+  \label{eq:opt-objective}
+\end{equation}
+where $\Phi$ is a fairness penalty (variance of cumulative net benefit,
+\S\ref{sec:mech-solve}) and $\gamma \ge 0$ is a single dimensionless knob:
+$\gamma = 0$ recovers a pure efficiency benchmark, and increasing $\gamma$
+trades some efficiency for a more equal distribution of benefit.
+
+\subsection{Why the value of lost load matters}
+
+The Value of Lost Load (VoLL) -- the Rand cost assigned to a unit of unmet
+demand, R91.72/kWh, the NERSA-approved Cost of Unserved Energy -- is not
+merely a different number for the same idea as the import tariff. Without it,
+community cost is \emph{split-indifferent} under a flat tariff whenever every
+household shares the same grid state at a given timestep: total billed cost
+depends only on total volume cleared (already maximised by the rule-based
+mechanism), not on which household receives it, leaving $\gamma$ nothing
+non-trivial to act on outside edge cases. VoLL changes this specifically in
+the scenario this project is about: under staggered load shedding, different
+households can be in different grid states at the \emph{same} timestep --
+some importing normally (worth $\tau_{\text{import}}$), others blacked out
+(worth VoLL, $\approx\!22\times$ more). Routing scarce surplus toward whoever
+is actually blacked out, rather than splitting proportionally regardless of
+why a household is short, is a genuinely smarter allocation than the
+rule-based mechanism can express, and it falls out of cost-minimisation alone
+-- before $\gamma$ (interpersonal fairness) even enters the picture.
+
+The \emph{giving} side is not optimised: it reuses the rule-based mechanism's
+plain pro-rata split across surplus households, unchanged. Under the default
+tariff model (export tariff $= 0$), giving carries no direct Rand benefit to
+the giver, so there is nothing for $\gamma$ to trade off on that side -- a
+giving household's reward is the points ledger (\S\ref{sec:mech-rulebased}),
+a separate, non-monetary mechanism the optimiser does not touch. Only the
+\emph{receiving} side -- who gets the scarce $\text{deliverable}(t)$ -- is
+decided by the solver.
+
+\subsection{Making \texorpdfstring{$\gamma$}{gamma} dimensionless}
+\label{sec:mech-gamma-scale}
+
+The raw penalty coefficient in Equation~\ref{eq:opt-objective} carries units
+of Rand${}^{-1}$ (the first term is Rand, the variance term is
+Rand${}^2$), so its useful range shifts with community size, horizon length,
+and tariff -- a raw value has no transferable meaning and, empirically, the
+whole efficiency/fairness transition for a 20-household day sat in an awkward
+range of $[0.003, 0.05]$. This is corrected by dividing by a characteristic
+per-household benefit scale $S$, so that the reported knob is dimensionless:
+\begin{equation}
+  \gamma_{\text{raw}} = \gamma / S, \qquad
+  S = \frac{1}{N} \sum_t \Big[ \text{deliverable}(t)\cdot \Delta t \cdot
+      \overline{v}_{\text{deficit}}(t) \Big]
+\end{equation}
+where $\overline{v}_{\text{deficit}}(t)$ is the mean value of a kWh
+(import tariff or VoLL, depending on grid state) across households in
+deficit at $t$. $S$ is the per-household Rand benefit if the mechanism
+cleared everything it possibly could and shared it evenly -- a natural
+yardstick for how much benefit is even on the table in this run -- and is
+computed in a cheap pre-pass with no solver calls. With this normalisation
+the efficiency/fairness transition lands near $\gamma \approx 1$ for every
+community size tested, and because $S$ itself converges as the community
+grows (R25.6 / R34.5 / R39.0 / R39.5 per household at $N = 5/10/20/50$), a
+given $\gamma$ means approximately the same trade-off stance regardless of
+how many households are simulated -- which is what makes a $\gamma$-sweep
+comparable across community sizes at all.
+
+\subsection{The per-timestep solve}
+\label{sec:mech-solve}
+
+At each timestep, the deliverable energy is split across the households
+currently in deficit by solving
+\begin{align}
+  \min_{\mathbf{r}} \quad & -\sum_i r_i v_i(t) + \gamma_{\text{raw}} \cdot \text{Var}\big(\text{cum}_i + r_i v_i(t)\big) \\
+  \text{s.t.} \quad & \sum_i r_i = \text{deliverable}(t), \qquad 0 \le r_i \le \text{deficit}_i(t)
+\end{align}
+where $r_i$ is household $i$'s received power this step, $v_i(t)$ is the
+value of a kWh to household $i$ right now ($\tau_{\text{import}}$ if its grid
+is up, VoLL if it is blacked out), and $\text{cum}_i$ is its running
+cumulative benefit carried in from all previous steps. Only households with
+non-zero deficit that step enter the solve; anyone else can only ever receive
+zero, so excluding them shrinks the problem's dimensionality without changing
+the result.
+
+Fairness here is scored over \emph{cumulative} benefit, not each step's
+marginal split, and this is a deliberate scope decision, not an
+implementation shortcut: a solver that only optimised each instant in
+isolation could still let the same households ``win'' every single step,
+with every step individually looking locally fair. Carrying $\text{cum}_i$
+forward (updated as $\text{cum}_i \mathrel{+}= r_i v_i(t)$ after every step,
+the same running-state idea as the points ledger's balance) means each
+step's solve is conditioned on correcting the distribution accumulated so
+far, not just what is available right now. This costs a sequential,
+stateful per-step solve rather than one vectorised pass over the whole
+horizon, which is why the optimisation module's structure differs
+substantially from the rule-based mechanism's.
+
+At $\gamma = 0$ this reduces to a linear program: maximise total value
+delivered, i.e.\ prioritise whoever is currently worth the most to serve
+(typically anyone blacked out, since $\text{VoLL} \gg \tau_{\text{import}}$).
+$\gamma > 0$ adds the quadratic fairness term on top. Both cases are handled
+by the same code path via a general-purpose solver rather than a special
+closed-form $\gamma=0$ case, so there is only one implementation to trust;
+$\gamma = 0$ is separately checked against an independent greedy oracle.
+
+The objective's gradient, supplied analytically rather than left to
+finite-difference approximation, is
+\begin{equation}
+  \frac{\partial}{\partial r_i}\Big[\gamma_{\text{raw}} \text{Var}(\text{cum after})\Big]
+  = \gamma_{\text{raw}} \cdot \frac{2}{n}\big(\text{cum after}_i - \overline{\text{cum after}}\big)\, v_i(t),
+  \qquad
+  \frac{\partial \text{obj}}{\partial r_i} = -v_i(t) + \text{(above)}
+\end{equation}
+
+\subsection{Solver choice}
+
+The per-step problem is solved with \texttt{scipy.optimize.minimize} using
+the \texttt{trust-constr} method and the explicit analytic gradient above,
+rather than SLSQP with its default finite-difference gradient. This is not a
+stylistic preference: during development, SLSQP with a numerical gradient was
+found to silently converge to a solution worse than the $\gamma=0$ case at
+large $\gamma$ (\texttt{result.success == False}, a failure nothing was
+checking for at the time), because the objective's two terms differ hugely
+in scale once cumulative benefit has grown over many steps of a simulated
+day, and finite-difference gradients degrade under that scale mismatch. This
+was re-verified directly, in isolation, with an exact analytic gradient
+supplied to SLSQP as well -- it remained unreliable, confirming the problem
+was the optimiser, not the gradient estimate. \texttt{trust-constr} with the
+exact gradient converges reliably (\texttt{success=True} checked across
+$\gamma$ spanning six orders of magnitude) and correctly saturates at the
+fairest achievable split as $\gamma$ grows, rather than degrading.
+
+\subsection{Two named operating points}
+
+The Phase 5 comparison tables and figures use two fixed settings of this one
+mechanism, not two different mechanisms:
+\begin{itemize}
+  \item \textbf{optimised-for-efficiency} ($\gamma = 0$): the pure
+    cost-minimising benchmark, with no fairness term at all.
+  \item \textbf{optimised-for-fairness} ($\gamma = 1.5$): the empirically
+    observed saturation point of the efficiency/fairness trade-off curve
+    (\S\ref{sec:mech-gamma-scale}) -- beyond this, the allocation stops
+    changing because it has reached the fairest split the deficits and grid
+    states physically allow.
+\end{itemize}
+
+\section{Evaluation Metrics}
+\label{sec:mech-metrics}
+
+Every mechanism above is scored by the same set of mechanism-agnostic
+functions, applied to whatever the mechanism's settled outcome looks like --
+this is what makes the Phase 3/4/5 comparison a fair one rather than each
+phase inventing its own summary numbers.
+
+\subsection{Energy and service metrics}
+
+\begin{description}
+  \item[Grid import/export (kWh)] $\displaystyle E = \int p(t)\,dt \approx
+    \Delta t \sum_t p(t)$, applied to the community-aggregate import and
+    export power series.
+  \item[Unmet demand (kWh)] energy the community wanted but could not get
+    from PV, battery, or grid -- the direct measure of blackout severity
+    experienced.
+  \item[Curtailed PV (kWh)] available generation that could not be used
+    (grid down, battery full) -- wasted capacity, the generation-side
+    counterpart to unmet demand.
+  \item[Service level] $1 - \text{unmet demand} / \text{total load}$; $1.0$
+    means no outage was experienced at all, regardless of mechanism.
+  \item[PV self-consumption fraction] $1 - \text{grid export} / \text{PV
+    generated}$; the fraction of a community's own generation it uses
+    on-site rather than exporting.
+  \item[Transfer loss (kWh)] $\sum_i \text{given}_i - \sum_i \text{received}_i
+    = (1-\eta)\sum_i \text{given}_i$ -- energy genuinely lost moving power
+    between households over the local DC link, not an accounting artefact.
+\end{description}
+
+\subsection{Cost metrics}
+
+\begin{align}
+  \text{cost}_i &= \tau_{\text{import}} \cdot \text{import}_i - \tau_{\text{export}} \cdot \text{export}_i
+    &&\text{(household, plain billed Rand)} \\
+  C_{\text{community}} &= \sum_i \text{cost}_i
+    &&\text{(community, plain billed Rand)} \\
+  \text{cost}^{\text{VoLL}}_i &= \text{cost}_i + \text{VoLL} \cdot \text{unmet}_i
+    &&\text{(household, planning construct)} \\
+  C^{\text{VoLL}}_{\text{community}} &= \sum_i \text{cost}^{\text{VoLL}}_i
+    &&\text{(community, planning construct)}
+\end{align}
+Tariffs used: City of Cape Town Domestic import tariff
+$\tau_{\text{import}} = \text{R}4.1379$/kWh (2026/27 first-block rate, applied
+flat since the simulated horizon is well under the monthly block threshold);
+$\tau_{\text{export}} = \text{R}0$/kWh (the City does not credit residential
+export without separate Small-Scale Embedded Generation registration, which
+most households lack -- a real gap the rule-based barter mechanism exists to
+close, since bartering surplus to a neighbour for points is strictly better
+for the household than exporting it for nothing); VoLL $= \text{R}91.72$/kWh
+(NERSA's approved Cost of Unserved Energy, $\approx\!22\times$ the import
+tariff, chosen over economy-wide GDP-loss figures that do not reflect what a
+household loses from a dark evening).
+
+The VoLL-priced cost is used \emph{only} by the optimisation mechanism's
+internal objective and its own reported figures -- it is a planning
+construct, not a real bill a household receives, and Phase 3/4's reported
+costs stay plain-billed for that reason. It matters specifically because
+plain billed cost is blind to unmet demand during an outage (no import
+happened, so nothing was billed for it) despite that being the entire point
+of a load-shedding scenario.
+
+\subsection{Fairness metrics}
+
+Two standard inequality measures are used throughout, applied to whatever
+per-household quantity is being assessed for fairness (cost, points balance,
+or net benefit -- see below):
+
+\paragraph{Jain's Fairness Index}
+\begin{equation}
+  J(x_1, \ldots, x_n) = \frac{\left(\sum_i x_i\right)^2}{n \sum_i x_i^2}
+\end{equation}
+Range $[1/n,\, 1]$. $J = 1$ means every $x_i$ is identical (perfect
+equality); $J = 1/n$ means one household accounts for the entire total
+(maximal inequality). Unlike a raw standard deviation, Jain's index is scale-
+independent, which is what makes a value comparable across household counts
+and across runs with very different absolute magnitudes.
+
+\paragraph{Gini coefficient}
+\begin{equation}
+  G(x_1, \ldots, x_n) = \frac{\sum_i (2i - n - 1)\, x_{(i)}}{n \sum_i x_i}, \qquad x_{(1)} \le \cdots \le x_{(n)}
+\end{equation}
+(values sorted ascending before summation). Range $[0,\, (n-1)/n]$. $G = 0$
+means perfect equality; $G$ approaches $(n-1)/n$ as inequality increases.
+Jain's index and Gini are reported side by side because they weight
+inequality differently (Gini is more sensitive to the shape of the whole
+distribution; Jain's index is dominated by the largest values), and where the
+two disagree is itself informative.
+
+Both are applied to \emph{raw} household cost, not cost-per-kWh: dividing by
+consumption would make every household's baseline cost-per-kWh identical
+(everyone pays the same flat tariff), hiding the actual inequality that
+matters here -- two households with similar consumption can end up paying
+very different amounts purely because of who happens to own PV/battery
+hardware. That endowment-driven inequality is precisely what a barter or
+optimisation mechanism could address, so it is what gets measured.
+
+Applied to three different quantities across the project, each answering a
+different fairness question:
+\begin{itemize}
+  \item \textbf{Cost fairness} -- $J$ and $G$ over per-household plain
+    billed cost. Answers: is the community's electricity bill evenly spread?
+  \item \textbf{Points fairness} -- $J$ and $G$ over $|\text{Balance}_i|$
+    (absolute final points balance), not the signed balance. Net points
+    trend positive for givers and negative for receivers by design, so
+    computing fairness on the signed values would conflate ``gave a lot''
+    and ``took a lot'' as equally far from equal, which is not a fairness
+    statement. Fairness here means: is reliance on the pool, in either
+    direction, evenly spread across the community, or concentrated in a
+    few households?
+  \item \textbf{Benefit fairness} -- $J$ and $G$ over net benefit
+    (\S\ref{subsec:net-benefit} below). Answers: among households that
+    actually gained from the mechanism, is that gain evenly spread?
+\end{itemize}
+
+\subsection{Net benefit}
+\label{subsec:net-benefit}
+
+Every mechanism is measured against the same untouched, no-sharing
+simulation of the same households, so the improvement each mechanism
+delivers is directly comparable:
+\begin{equation}
+  \text{benefit}_i = \text{cost}^{\text{VoLL}}_{i,\text{no-sharing}} - \text{cost}^{\text{VoLL}}_{i,\text{mechanism}}
+\end{equation}
+a positive value means household $i$ is better off (in VoLL-priced Rand)
+under the mechanism than it would have been with no coordination at all. Two
+summary figures are reported alongside the fairness indices above:
+\begin{align}
+  \text{benefit}_{\text{total}} &= \sum_i \text{benefit}_i
+    &&\text{(community-wide gain from coordinating at all)} \\
+  \text{benefit}_{\text{std}} &= \operatorname{std}_i(\text{benefit}_i)
+    &&\text{(plain-English companion to Jain/Gini: how unequal is the gain)}
+\end{align}
+The no-sharing baseline is deliberately excluded from benefit-fairness
+comparisons: every household's benefit is exactly zero under no-sharing, so
+$J = 1$ and $G = 0$ trivially -- correct, but vacuous, since a mechanism that
+distributes nothing cannot meaningfully be called ``fair''.
+
+\section{Summary comparison}
+
+\begin{table}[h]
+\centering
+\caption{Rule-based vs.\ optimisation-based mechanism, summarised}
+\label{tab:mechanism-comparison}
+\begin{tabular}{p{3.6cm} p{5.6cm} p{5.6cm}}
+\toprule
+ & \textbf{Rule-based (Phase 4)} & \textbf{Optimisation-based (Phase 5)} \\
+\midrule
+Allocation method & Closed-form pro-rata formula & Per-timestep numerical solve (trust-constr) \\
+Tuning & None (fixed rule) & $\gamma \in [0, \infty)$, dimensionless \\
+Value awareness & No -- shares proportional to raw deficit only & Yes -- explicitly prices VoLL vs.\ import tariff per household per step \\
+Fairness scope & N/A (fixed formula) & Cumulative, carried across the whole horizon \\
+Giving side & Pro-rata & Same pro-rata rule, unoptimised \\
+Computational cost & One vectorised pass & Sequential, stateful, one solve per timestep \\
+\bottomrule
+\end{tabular}
+\end{table}
