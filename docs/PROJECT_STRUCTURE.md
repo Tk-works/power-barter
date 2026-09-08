@@ -231,7 +231,7 @@ Full detail and reasoning: `docs/meeting3_analysis.md`, section 21. Status snaps
 | 2 | ~~One-sentence bartering definition~~ — done: non-monetary credits, see section 2a | Task 1 |
 | 3 | Specify the physical test load and expected current range at PV, battery, load measurement points | None |
 | 4 | Compare INA226 (1A/10A variants) vs INA219 against those ranges; select sensor + shunt | Task 3 |
-| 5 | Read the INA226 datasheet (conversion time, averaging); document a local sampling strategy | Task 4 |
+| 5 | ~~Read the INA219 datasheet (conversion time, averaging); document a local sampling strategy~~ — done, see `docs/INA219_sampling_strategy.md` (on-hardware verification still pending once boards arrive) | Task 4 |
 | 6 | Check white-lab / Sasol-lab power supplies: model, programmability, V/I limits, resolution | None |
 | 7 | ~~Decide the fate of the custom PV emulator circuit~~ — done: dropped, see section 2a / 4.11 | Task 6 |
 | 8 | Time-boxed (≤1h) check for an MCU with integrated coulomb counting | None |
