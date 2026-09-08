@@ -42,7 +42,11 @@ A DC-side household energy model + community simulation engine that compares ene
 - Connecting to or testing on a real housing estate
 - Any physical AC-side control, including real grid synchronisation — a real inverter/converter connected to AC mains would need to lock onto grid phase, and connecting mismatched AC sources can cause serious electrical problems. Simulate this side rather than build it (confirmed explicitly at Meeting 2); not just a scope-trim convenience, a safety-driven boundary.
 
-## 2a. Scope confirmations — Meeting 3 (2026-09-07)
+## 2a. Scope confirmations — Meeting 3 (2026-09-07) / Meeting 4 (2026-09-08)
+
+**Live status tracking has moved to `docs/MILESTONES.md`** — that's the up-to-date milestones/phases/tasks view; this section and section 10 below stay as historical record of what was decided at each meeting.
+
+**Meeting 4 update:** LoRa hardware is now complete — final module + extra ESP32-S3s collected from Simon, closing the "1 pending" gap noted below. New blocker: lab programmable power supplies are analogue, not controllable from a laptop/ESP32, breaking the Route A PV-replay plan (section 4.11) — Simon is searching for a hackable old supply; building a controllable supply from a PC PSU is the fallback. See `docs/meeting4_summary.md` and `docs/MILESTONES.md` (milestone M6) for full detail. Also new: Simon wants **neighbour-level opt-in granularity**, not just whole-community join/leave — households should be able to share with specific neighbours.
 
 Full analysis: `docs/meeting3_analysis.md`. **Where Simon and Chris differ, Simon's ruling governs — he is the primary supervisor**, not Chris (co-supervisor). Confirmed since the last update:
 
