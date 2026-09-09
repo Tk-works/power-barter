@@ -41,13 +41,15 @@
 - [x] LoRa modules — **now complete**, final module + extra ESP32-S3s collected from Simon at Meeting 4 (closes the "1 pending" gap from Meeting 3)
 - [ ] Test load finalised — resistor (Path A) vs. DC fan (Path B) decision still open, resistor value pending LED current rating 🟡
 - [ ] RA-01 LoRa adapter/breakout boards — footprint needs verification before ordering 🟡
-- [ ] Only 1 solar panel for 2 nodes — confirm intentional or order a second 🟡
+- [x] Only 1 solar panel for 2 nodes — confirmed deliberate, not an oversight; no second panel being ordered
 
 ---
 
 ## M4 — Firmware & Sensing Validation 🟡 NEXT UP
 
 The critical path once hardware arrives. Nothing here is blocked — this is where effort should concentrate next.
+
+**Detailed stage-by-stage plan now tracked separately in `docs/FIRMWARE_ROADMAP.md`** (Stage 0–16, incremental build with per-stage build/flash/test/confirm — includes the LoRa packet security work, Stages 7–9). The checklist below stays as the milestone-level summary; the roadmap doc is the live, granular one.
 
 - [ ] Flash existing LoRa TX firmware to a real ESP32-S3 (written, unit-tested, never run on hardware)
 - [ ] Adapt INA219 driver code from the INA226 register map (different registers — not a rewrite, same pattern)
