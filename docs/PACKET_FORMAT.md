@@ -1,11 +1,12 @@
 # Power Barter — LoRa telemetry packet format
 
 Wire contract between the ESP32-S3 sensing node (`firmware/`, subsystem 4.6)
-and the LoRa gateway (`gateway/`, subsystem 4.8). Version 1.
+and the LoRa gateway (`gateway/`, subsystem 4.8). Version 2 (see 2.1 for what
+changed from v1).
 
 This document is the authority. `firmware/include/powerbarter_packet.h` and
 `gateway/packet.py` are two implementations of what is written here, and
-`gateway/tests/fixtures/packet_v1.bin` is a byte fixture that both are tested
+`gateway/tests/fixtures/packet_v2.bin` is a byte fixture that both are tested
 against, so the two cannot silently drift apart.
 
 ## 1. Design constraints
@@ -36,32 +37,56 @@ Three things drive every decision below:
 
 ## 2. Frame layout
 
-36 bytes, little-endian, no padding. Field offsets are fixed; the struct is
-packed and a compile-time assertion pins `sizeof` to 36 so a compiler that
-disagrees fails the build rather than transmitting a subtly different frame.
+**Version 2** (current). 40 bytes, little-endian, no padding. Field offsets
+are fixed; the struct is packed and a compile-time assertion pins `sizeof`
+to 40 so a compiler that disagrees fails the build rather than transmitting
+a subtly different frame.
 
 | Off | Size | Field | Type | Unit / encoding |
 |----:|-----:|-------|------|-----------------|
-| 0  | 1 | `version`          | `uint8`  | Format version. `1` for this document. |
+| 0  | 1 | `version`          | `uint8`  | Format version. `2` for this document. |
 | 1  | 1 | `flags`            | `uint8`  | Bitfield, see section 4. |
 | 2  | 2 | `node_id`          | `uint16` | Node address, `1`–`65534`. `0` and `65535` reserved. |
-| 4  | 2 | `seq`              | `uint16` | Increments once per transmission, wraps freely. |
-| 6  | 4 | `uptime_s`         | `uint32` | Seconds since node boot. |
-| 10 | 2 | `v_bus_mv`         | `uint16` | DC bus voltage, millivolts. 0 – 65.535 V. |
-| 12 | 2 | `i_pv_ca`          | `int16`  | PV current, centiamps (10 mA). |
-| 14 | 2 | `i_batt_ca`        | `int16`  | Battery current, centiamps. **+ = charging, − = discharging.** |
-| 16 | 2 | `i_load_ca`        | `int16`  | Load current, centiamps. |
-| 18 | 4 | `e_pv_mwh`         | `uint32` | Cumulative PV energy, milliwatt-hours. |
-| 22 | 4 | `e_batt_chg_mwh`   | `uint32` | Cumulative energy *into* the battery, mWh. |
-| 26 | 4 | `e_batt_dis_mwh`   | `uint32` | Cumulative energy *out of* the battery, mWh. |
-| 30 | 4 | `e_load_mwh`       | `uint32` | Cumulative load energy, mWh. |
-| 34 | 1 | `soc_pct2`         | `uint8`  | State of charge in 0.5 % steps (0–200). `255` = unknown. |
-| 35 | 1 | `temp_c`           | `int8`   | Board temperature, °C. `-128` = unavailable. |
+| 4  | 4 | `seq`              | `uint32` | Increments once per transmission. Widened from `uint16` in v2 — see 2.1. |
+| 8  | 4 | `uptime_s`         | `uint32` | Seconds since node boot. |
+| 12 | 2 | `v_bus_mv`         | `uint16` | DC bus voltage (battery/load side), millivolts. 0 – 65.535 V. |
+| 14 | 2 | `v_pv_mv`          | `uint16` | PV voltage (panel side, pre-controller), millivolts. New in v2 — see 2.1. |
+| 16 | 2 | `i_pv_ca`          | `int16`  | PV current, centiamps (10 mA). |
+| 18 | 2 | `i_batt_ca`        | `int16`  | Battery current, centiamps. **+ = charging, − = discharging.** |
+| 20 | 2 | `i_load_ca`        | `int16`  | Load current, centiamps. |
+| 22 | 4 | `e_pv_mwh`         | `uint32` | Cumulative PV energy, milliwatt-hours. |
+| 26 | 4 | `e_batt_chg_mwh`   | `uint32` | Cumulative energy *into* the battery, mWh. |
+| 30 | 4 | `e_batt_dis_mwh`   | `uint32` | Cumulative energy *out of* the battery, mWh. |
+| 34 | 4 | `e_load_mwh`       | `uint32` | Cumulative load energy, mWh. |
+| 38 | 1 | `soc_pct2`         | `uint8`  | State of charge in 0.5 % steps (0–200). `255` = unknown. |
+| 39 | 1 | `temp_c`           | `int8`   | Board temperature, °C. `-128` = unavailable. |
 
 Little-endian is chosen because both ends are already little-endian — Xtensa
 on the ESP32-S3, x86-64 on the gateway — so neither side pays for byte
 swapping. This is recorded explicitly because it is exactly the kind of
 assumption that silently breaks if a big-endian gateway ever appears.
+
+### 2.1 Version 2 changes (from v1, 36 bytes)
+
+Two changes, bundled into one wire-format break rather than two separate ones:
+
+**`v_pv_mv` added.** This project's PV INA219 sits between the panel and the
+charge controller (pre-controller) — confirmed against the actual electrical
+build, not assumed. That means PV voltage and bus voltage are two genuinely
+different rails, and v1's caveat in section 3.1 (computing `i_pv * v_bus` as
+an approximation of PV power) was not a minor rounding error — it was
+computing power at the wrong voltage entirely. v2 measures both rails
+directly, so `p_pv = i_pv * v_pv` is now correct rather than approximate.
+
+**`seq` widened `uint16` → `uint32`.** Not primarily for range — this is a
+prerequisite for the LoRa payload security work (AES-128-CTR + AES-CMAC,
+locked in alongside this change). CTR-mode encryption derives its nonce from
+`node_id` + `seq`; nonce reuse under CTR is a full confidentiality break. A
+`uint16` wrapping every ~45 days, and reset to 0 on every reboot, would reuse
+nonces routinely. Firmware persists `seq` in NVS flash and increments it
+before every transmission specifically so a reboot doesn't reissue a used
+value. This is documented here, ahead of the security work landing in code,
+so the reasoning isn't separated from the field it justifies.
 
 ## 3. Why the fields are what they are
 
@@ -81,13 +106,17 @@ hardware cannot deliver. At 10 mA the quantisation is 0.24 W on a 24 V bus,
 comfortably under INA226 accuracy, and the range now covers any plausible
 household DC bus.
 
-One bus voltage is sent, not three. On a common DC bus the three channels
-share a rail, so three voltages would be three measurements of one quantity
-for 4 extra bytes. **Caveat worth knowing:** if an MPPT controller sits
-between the panel and the bus, panel-side voltage differs from bus voltage.
-We measure at the bus, post-MPPT, which is the correct place for power
-accounting — but it means `i_pv * v_bus` is power *delivered to the bus*, not
-power produced at the panel. Panel-side efficiency is out of scope.
+Two voltages are sent, not three or one. The battery and load channels
+genuinely share a rail (a single DC bus), so `v_bus_mv` covers both — a
+separate load voltage would be a second measurement of the same quantity for
+no new information. PV is different: this project's PV INA219 sits between
+the panel and the charge controller (pre-controller), so it sees a distinct
+rail from the battery/load bus, and v1's approach of computing `i_pv * v_bus`
+was measuring power at the wrong voltage rather than merely approximating it.
+v2 adds `v_pv_mv` specifically to fix this — see 2.1. Panel-side conversion
+efficiency (losses inside the controller itself) is still out of scope: both
+voltages are measured on the DC side, so this format still says nothing about
+what the panel loses to the controller's own conversion inefficiency.
 
 ### 3.2 Three channels, matching the simulation
 
@@ -136,9 +165,11 @@ identical.
 ### 3.4 Sequence number
 
 Without it, packet loss is unmeasurable — you cannot count what never
-arrived. `uint16` wraps every 65,536 transmissions, which at the 60 s cadence
-is about 45 days; the gateway must treat sequence comparison as modular
-rather than absolute.
+arrived. As of v2, `seq` is `uint32` and firmware persists it in NVS flash
+across reboots (2.1) specifically so it doesn't wrap at any realistic node
+lifetime — v1's `uint16` wrapped every 65,536 transmissions (~45 days at the
+60 s cadence). The gateway still treats sequence comparison as modular
+rather than absolute regardless, rather than trusting that it never wraps.
 
 `seq` counts *transmissions*, not successful receptions, so gateway-side loss
 rate is `1 − received / expected` over a sequence window.
@@ -170,8 +201,21 @@ remain trustworthy and should still be recorded.
 
 ## 5. Airtime and duty cycle
 
-Time-on-air for a 36-byte payload at 125 kHz bandwidth, coding rate 4/5,
-8-symbol preamble, explicit header (approximate):
+**Not yet recomputed for v2's 40-byte frame** (was 36 bytes at v1) — the
+table below is left as originally computed rather than silently replaced
+with new numbers, since a rough independent check during the v2 change
+suggested a different formula/rounding may have been used originally (v1
+SF9 recomputed via the standard Semtech formula came out closer to ~270ms
+than the ~236ms below). Rather than introduce a second, possibly
+inconsistent set of "authoritative" figures, this needs a deliberate
+recomputation pass (and, per the note that already existed here, real
+on-hardware measurement) before Stage 5's TX cadence is finalised — not
+guessed at in passing during a packet-format edit. Directionally: a 40-byte
+frame will need somewhat longer airtime and duty cycle than shown below, and
+the eventual Stage 7 security MAC (+4 bytes, 44 total) a little more again.
+
+Time-on-air for a 36-byte payload (v1 size) at 125 kHz bandwidth, coding rate
+4/5, 8-symbol preamble, explicit header (approximate):
 
 | SF | Airtime | Duty cycle @ 60 s | Within 1 % ISM limit? |
 |---:|--------:|------------------:|-----------------------|

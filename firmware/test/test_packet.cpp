@@ -38,9 +38,10 @@ static Telemetry reference_packet() {
     t.version        = PACKET_VERSION;
     t.flags          = FLAG_COUNTER_RESET | FLAG_TIME_UNSYNCED;  // 0b00100001 = 33
     t.node_id        = 4242;
-    t.seq            = 65535;        // deliberately at the wrap boundary
+    t.seq            = 4294967295u;  // deliberately at the uint32 wrap boundary
     t.uptime_s       = 86399;        // one second short of a day
     t.v_bus_mv       = 25100;        // 25.1 V, a charged 24 V bank
+    t.v_pv_mv        = 31700;        // 31.7 V, panel-side, pre-controller
     t.i_pv_ca        = 1234;         // 12.34 A in
     t.i_batt_ca      = -876;         // -8.76 A => discharging
     t.i_load_ca      = 2110;         // 21.10 A out
@@ -60,7 +61,7 @@ static void test_size_is_pinned() {
     Telemetry t = reference_packet();
     size_t n = encode(t, buf);
     CHECK(n == PACKET_SIZE);
-    CHECK(PACKET_SIZE == 36);
+    CHECK(PACKET_SIZE == 40);  // v2: v1's 36 + 2 (v_pv_mv) + 2 (seq widened to uint32)
     // encode() must not scribble past the frame - the guard byte survives.
     CHECK(buf[PACKET_SIZE] == 0xAA);
 }
@@ -81,6 +82,7 @@ static void test_round_trip_preserves_every_field() {
     CHECK(out.seq == in.seq);
     CHECK(out.uptime_s == in.uptime_s);
     CHECK(out.v_bus_mv == in.v_bus_mv);
+    CHECK(out.v_pv_mv == in.v_pv_mv);
     CHECK(out.i_pv_ca == in.i_pv_ca);
     CHECK(out.i_batt_ca == in.i_batt_ca);
     CHECK(out.i_load_ca == in.i_load_ca);
@@ -100,11 +102,20 @@ static void test_byte_order_is_little_endian() {
     // node_id 4242 = 0x1092 -> low byte first.
     CHECK(buf[2] == 0x92);
     CHECK(buf[3] == 0x10);
-    // uptime 86399 = 0x0001517F
-    CHECK(buf[6] == 0x7F);
-    CHECK(buf[7] == 0x51);
-    CHECK(buf[8] == 0x01);
-    CHECK(buf[9] == 0x00);
+    // seq 4294967295 = 0xFFFFFFFF, now 4 bytes at offset 4 (v2: widened from
+    // uint16 for the AES-CTR nonce requirement - see the header comment).
+    CHECK(buf[4] == 0xFF);
+    CHECK(buf[5] == 0xFF);
+    CHECK(buf[6] == 0xFF);
+    CHECK(buf[7] == 0xFF);
+    // uptime 86399 = 0x0001517F, now at offset 8 (shifted by seq's +2 bytes)
+    CHECK(buf[8] == 0x7F);
+    CHECK(buf[9] == 0x51);
+    CHECK(buf[10] == 0x01);
+    CHECK(buf[11] == 0x00);
+    // v_pv_mv 31700 = 0x7BD4, at offset 14 (v2: new field)
+    CHECK(buf[14] == 0xD4);
+    CHECK(buf[15] == 0x7B);
     // version and flags sit where a parser can read them before anything else
     CHECK(buf[0] == PACKET_VERSION);
     CHECK(buf[1] == 33);

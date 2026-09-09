@@ -10,7 +10,7 @@ and the one that cannot be checked any other way without hardware.
 
 Regenerate the fixture after any wire-format change:
     g++ -std=c++17 -I firmware/include firmware/test/test_packet.cpp -o /tmp/tp
-    /tmp/tp --emit-fixture gateway/tests/fixtures/packet_v1.bin
+    /tmp/tp --emit-fixture gateway/tests/fixtures/packet_v2.bin
 """
 
 import os
@@ -25,16 +25,17 @@ from gateway.packet import (
     decode, encode, seq_gap,
 )
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "packet_v1.bin")
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "packet_v2.bin")
 
 # Must match reference_packet() in firmware/test/test_packet.cpp exactly.
 EXPECTED = dict(
-    version=1,
+    version=2,
     flags=FLAG_COUNTER_RESET | FLAG_TIME_UNSYNCED,
     node_id=4242,
-    seq=65535,
+    seq=4294967295,
     uptime_s=86399,
     v_bus_mv=25100,
+    v_pv_mv=31700,
     i_pv_ca=1234,
     i_batt_ca=-876,
     i_load_ca=2110,
@@ -87,9 +88,9 @@ def test_python_encoder_reproduces_the_cpp_bytes():
 # --- Frame validation ---------------------------------------------------
 
 def test_decode_rejects_wrong_length():
-    with pytest.raises(PacketError, match="expected 36 bytes"):
+    with pytest.raises(PacketError, match="expected 40 bytes"):
         decode(b"\x01" * (PACKET_SIZE - 1))
-    with pytest.raises(PacketError, match="expected 36 bytes"):
+    with pytest.raises(PacketError, match="expected 40 bytes"):
         decode(b"\x01" * (PACKET_SIZE + 1))
 
 
@@ -113,9 +114,12 @@ def test_round_trip_preserves_extremes():
 def test_unit_conversions():
     t = sample()
     assert t.v_bus == pytest.approx(25.1)
+    assert t.v_pv == pytest.approx(31.7)
     assert t.i_pv == pytest.approx(12.34)
     assert t.i_batt == pytest.approx(-8.76)   # negative => discharging
-    assert t.p_pv == pytest.approx(25.1 * 12.34)
+    # v2: p_pv uses v_pv (panel-side), not v_bus - see packet.py's p_pv
+    # docstring for why v1's v_bus * i_pv was wrong.
+    assert t.p_pv == pytest.approx(31.7 * 12.34)
     assert t.p_batt < 0
     assert t.soc_percent == pytest.approx(83.5)
     assert t.temperature_c == -12
@@ -156,12 +160,14 @@ def test_seq_gap_counts_missing_packets():
     assert seq_gap(10, 15) == 4
 
 
-def test_seq_gap_handles_uint16_wrap():
-    """Without modular arithmetic this would report ~65,000 lost packets
-    every 45 days at the 60 s cadence."""
-    assert seq_gap(65535, 0) == 0        # consecutive across the wrap
-    assert seq_gap(65534, 1) == 2        # 65535 and 0 both missing
-    assert seq_gap(65530, 2) == 7        # 65531..65535 and 0, 1
+def test_seq_gap_handles_uint32_wrap():
+    """v2: seq is uint32 and firmware persists it across reboots so it
+    shouldn't wrap in practice at any realistic node lifetime - but the
+    gateway still handles it defensively rather than trusting that."""
+    MAX = 4294967295
+    assert seq_gap(MAX, 0) == 0          # consecutive across the wrap
+    assert seq_gap(MAX - 1, 1) == 2      # MAX and 0 both missing
+    assert seq_gap(MAX - 5, 2) == 7      # MAX-4..MAX and 0, 1
 
 
 # --- Stream decoding ----------------------------------------------------

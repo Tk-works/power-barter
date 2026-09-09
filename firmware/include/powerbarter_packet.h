@@ -1,4 +1,4 @@
-// Power Barter - LoRa telemetry packet, version 1.
+// Power Barter - LoRa telemetry packet, version 2.
 //
 // The wire contract is specified in docs/PACKET_FORMAT.md; this header and
 // gateway/packet.py are two implementations of it. Both are tested against
@@ -18,8 +18,8 @@
 
 namespace powerbarter {
 
-static const uint8_t PACKET_VERSION = 1;
-static const size_t PACKET_SIZE = 36;
+static const uint8_t PACKET_VERSION = 2;
+static const size_t PACKET_SIZE = 40;
 
 // Sentinels for "no reading available", chosen at the far end of each type's
 // range so they cannot collide with a plausible measurement.
@@ -41,13 +41,28 @@ enum Flags : uint8_t {
 };
 
 // Field order and types must match docs/PACKET_FORMAT.md section 2 exactly.
+//
+// v2 changes from v1 (both bundled into one wire-format break rather than
+// two separate ones - see PACKET_FORMAT.md section 7):
+//   - seq widened uint16 -> uint32. Not just headroom: Stage 8's planned
+//     AES-CTR encryption derives its nonce from node_id + seq, and CTR-mode
+//     nonce reuse is a full confidentiality break. A uint16 wrapping every
+//     ~45 days, reset to 0 on every reboot, would reuse nonces routinely.
+//     Firmware must persist seq in NVS and increment before every TX so a
+//     reboot doesn't restart it.
+//   - v_pv_mv added. The PV INA219 sits between the panel and the charge
+//     controller (pre-controller), so PV voltage and bus voltage are two
+//     distinct rails - computing PV power as v_bus * i_pv (the only option
+//     under v1) was off by however much the controller drops, which is not
+//     a small error. p_pv must now be computed as v_pv * i_pv.
 struct Telemetry {
     uint8_t  version;
     uint8_t  flags;
     uint16_t node_id;
-    uint16_t seq;
+    uint32_t seq;
     uint32_t uptime_s;
     uint16_t v_bus_mv;
+    uint16_t v_pv_mv;        // panel-side voltage, pre-controller (see above)
     int16_t  i_pv_ca;        // centiamps (10 mA)
     int16_t  i_batt_ca;      // + charging, - discharging
     int16_t  i_load_ca;
@@ -107,18 +122,19 @@ inline size_t encode(const Telemetry &t, uint8_t *out) {
     out[0] = t.version;
     out[1] = t.flags;
     put_u16(out, 2, t.node_id);
-    put_u16(out, 4, t.seq);
-    put_u32(out, 6, t.uptime_s);
-    put_u16(out, 10, t.v_bus_mv);
-    put_i16(out, 12, t.i_pv_ca);
-    put_i16(out, 14, t.i_batt_ca);
-    put_i16(out, 16, t.i_load_ca);
-    put_u32(out, 18, t.e_pv_mwh);
-    put_u32(out, 22, t.e_batt_chg_mwh);
-    put_u32(out, 26, t.e_batt_dis_mwh);
-    put_u32(out, 30, t.e_load_mwh);
-    out[34] = t.soc_pct2;
-    out[35] = (uint8_t)t.temp_c;
+    put_u32(out, 4, t.seq);
+    put_u32(out, 8, t.uptime_s);
+    put_u16(out, 12, t.v_bus_mv);
+    put_u16(out, 14, t.v_pv_mv);
+    put_i16(out, 16, t.i_pv_ca);
+    put_i16(out, 18, t.i_batt_ca);
+    put_i16(out, 20, t.i_load_ca);
+    put_u32(out, 22, t.e_pv_mwh);
+    put_u32(out, 26, t.e_batt_chg_mwh);
+    put_u32(out, 30, t.e_batt_dis_mwh);
+    put_u32(out, 34, t.e_load_mwh);
+    out[38] = t.soc_pct2;
+    out[39] = (uint8_t)t.temp_c;
     return PACKET_SIZE;
 }
 
@@ -133,18 +149,19 @@ inline bool decode(const uint8_t *in, size_t len, Telemetry &t) {
     t.version        = in[0];
     t.flags          = in[1];
     t.node_id        = get_u16(in, 2);
-    t.seq            = get_u16(in, 4);
-    t.uptime_s       = get_u32(in, 6);
-    t.v_bus_mv       = get_u16(in, 10);
-    t.i_pv_ca        = get_i16(in, 12);
-    t.i_batt_ca      = get_i16(in, 14);
-    t.i_load_ca      = get_i16(in, 16);
-    t.e_pv_mwh       = get_u32(in, 18);
-    t.e_batt_chg_mwh = get_u32(in, 22);
-    t.e_batt_dis_mwh = get_u32(in, 26);
-    t.e_load_mwh     = get_u32(in, 30);
-    t.soc_pct2       = in[34];
-    t.temp_c         = (int8_t)in[35];
+    t.seq            = get_u32(in, 4);
+    t.uptime_s       = get_u32(in, 8);
+    t.v_bus_mv       = get_u16(in, 12);
+    t.v_pv_mv        = get_u16(in, 14);
+    t.i_pv_ca        = get_i16(in, 16);
+    t.i_batt_ca      = get_i16(in, 18);
+    t.i_load_ca      = get_i16(in, 20);
+    t.e_pv_mwh       = get_u32(in, 22);
+    t.e_batt_chg_mwh = get_u32(in, 26);
+    t.e_batt_dis_mwh = get_u32(in, 30);
+    t.e_load_mwh     = get_u32(in, 34);
+    t.soc_pct2       = in[38];
+    t.temp_c         = (int8_t)in[39];
     return true;
 }
 

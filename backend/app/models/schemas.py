@@ -30,6 +30,7 @@ class TelemetryPoint(BaseModel):
     flags: int
     flag_names: list[str] = []
     v_bus_mv: int
+    v_pv_mv: int
     i_pv_ca: int
     i_batt_ca: int
     i_load_ca: int

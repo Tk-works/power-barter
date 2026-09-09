@@ -49,7 +49,7 @@ flash + confirm `RegVersion=0x12`.
 
 ---
 
-## Stage 4 — Packet v2
+## Stage 4 — Packet v2 ✅
 
 **Objective:** two independent, already-justified format changes, bundled
 into one wire-format break instead of two.

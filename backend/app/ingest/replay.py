@@ -40,8 +40,14 @@ DT_H = 5 / 60
 SIM_DATE = "2024-06-15"
 NOMINAL_BUS_V = 24.0
 BUS_RIPPLE_V = 1.0
+# Synthetic PV-side offset above the bus rail, standing in for a real
+# charge controller's voltage drop (packet v2 carries v_pv_mv separately
+# from v_bus_mv for exactly this reason - see packet.py's p_pv docstring).
+# Not a measured figure - just structurally representative so replay data
+# exercises the same v_pv != v_bus code path real hardware will produce,
+# rather than silently degenerating back to the v1 v_pv == v_bus case.
+PV_CONTROLLER_DROP_V = 6.0
 UINT32_MOD = 1 << 32
-UINT16_MOD = 1 << 16
 
 # Three nodes, deliberately varied (panel size, cloud scenario, load timing)
 # so the dashboard has something visibly different to show per node rather
@@ -87,7 +93,13 @@ class ReplayNode:
         self.cum_load_wh += row["p_load"] * 1000.0 * DT_H
 
         v_bus = NOMINAL_BUS_V + (row["soc_frac"] - 0.5) * BUS_RIPPLE_V
-        i_pv_ca = round(row["p_pv"] * 1000.0 / v_bus * 100.0)
+        v_pv = v_bus + PV_CONTROLLER_DROP_V
+        # Divide by v_pv, not v_bus: downstream p_pv is reconstructed as
+        # v_pv * i_pv (packet.py), so deriving the synthetic current from
+        # v_pv here is what keeps the reconstructed power matching the
+        # simulation's actual row["p_pv"] rather than being off by the
+        # v_pv/v_bus ratio.
+        i_pv_ca = round(row["p_pv"] * 1000.0 / v_pv * 100.0)
         i_load_ca = round(row["p_load"] * 1000.0 / v_bus * 100.0)
         i_batt_ca = round((row["p_batt_charge"] - row["p_batt_discharge"])
                            * 1000.0 / v_bus * 100.0)
@@ -101,9 +113,10 @@ class ReplayNode:
             version=PACKET_VERSION,
             flags=flags,
             node_id=self.node_id,
-            seq=self.step % UINT16_MOD,
+            seq=self.step % UINT32_MOD,
             uptime_s=round(self.step * DT_H * 3600),
             v_bus_mv=round(v_bus * 1000),
+            v_pv_mv=round(v_pv * 1000),
             i_pv_ca=i_pv_ca,
             i_batt_ca=i_batt_ca,
             i_load_ca=i_load_ca,

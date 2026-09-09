@@ -3,7 +3,7 @@ Gateway-side decoder for the node telemetry packet (subsystem 4.8).
 
 The wire contract is docs/PACKET_FORMAT.md; this module and
 firmware/include/powerbarter_packet.h are two implementations of it. They are
-kept honest by tests/fixtures/packet_v1.bin - a frame produced by the C++
+kept honest by tests/fixtures/packet_v2.bin - a frame produced by the C++
 encoder and committed to the repo, which this decoder is tested against. That
 fixture is the only thing that actually proves the two agree; without it,
 each side could be perfectly self-consistent and still incompatible.
@@ -20,8 +20,8 @@ import struct
 from dataclasses import dataclass, asdict
 from typing import Optional
 
-PACKET_VERSION = 1
-PACKET_SIZE = 36
+PACKET_VERSION = 2
+PACKET_SIZE = 40
 
 SOC_UNKNOWN = 255
 TEMP_UNAVAILABLE = -128
@@ -49,11 +49,14 @@ FLAG_NAMES = {
 # byte-order handling on the firmware side. The struct module's standard
 # sizes are used precisely so this does not inherit the host's alignment
 # rules the way a native-mode format string would.
-_STRUCT = struct.Struct("<BBHHIHhhhIIIIBb")
+#
+# v2: seq widened H->I (uint16->uint32, for the AES-CTR nonce requirement -
+# see powerbarter_packet.h's struct comment), and v_pv_mv (H) added after
+# v_bus_mv.
+_STRUCT = struct.Struct("<BBHIIHHhhhIIIIBb")
 assert _STRUCT.size == PACKET_SIZE, f"format string is {_STRUCT.size} bytes, expected {PACKET_SIZE}"
 
 UINT32_MAX = 0xFFFFFFFF
-UINT16_MAX = 0xFFFF
 
 
 class PacketError(ValueError):
@@ -68,6 +71,7 @@ class Telemetry:
     seq: int
     uptime_s: int
     v_bus_mv: int
+    v_pv_mv: int
     i_pv_ca: int
     i_batt_ca: int
     i_load_ca: int
@@ -85,6 +89,10 @@ class Telemetry:
         return self.v_bus_mv * 1e-3
 
     @property
+    def v_pv(self) -> float:
+        return self.v_pv_mv * 1e-3
+
+    @property
     def i_pv(self) -> float:
         return self.i_pv_ca * 1e-2
 
@@ -99,7 +107,14 @@ class Telemetry:
 
     @property
     def p_pv(self) -> float:
-        return self.v_bus * self.i_pv
+        """
+        v2: uses v_pv, not v_bus. The PV INA219 sits between the panel and
+        the charge controller, so PV voltage and bus voltage are different
+        rails - v1 could only compute this as v_bus * i_pv, which was wrong
+        by however much the controller drops. This is the entire reason
+        v_pv_mv was added to the packet.
+        """
+        return self.v_pv * self.i_pv
 
     @property
     def p_batt(self) -> float:
@@ -169,8 +184,8 @@ def encode(t: Telemetry) -> bytes:
     traffic for end-to-end testing before hardware exists."""
     return _STRUCT.pack(
         t.version, t.flags, t.node_id, t.seq, t.uptime_s, t.v_bus_mv,
-        t.i_pv_ca, t.i_batt_ca, t.i_load_ca, t.e_pv_mwh, t.e_batt_chg_mwh,
-        t.e_batt_dis_mwh, t.e_load_mwh, t.soc_pct2, t.temp_c,
+        t.v_pv_mv, t.i_pv_ca, t.i_batt_ca, t.i_load_ca, t.e_pv_mwh,
+        t.e_batt_chg_mwh, t.e_batt_dis_mwh, t.e_load_mwh, t.soc_pct2, t.temp_c,
     )
 
 
@@ -178,11 +193,13 @@ def seq_gap(previous: int, current: int) -> int:
     """
     Number of packets missed between two sequence numbers.
 
-    Modular arithmetic, because seq is uint16 and wraps every 65,536
-    transmissions - about 45 days at the 60 s cadence. Comparing the raw
-    values would report a ~65,000-packet loss burst at every wrap.
+    Modular arithmetic, because seq is uint32 (v2) and firmware persists it
+    across reboots specifically so it doesn't wrap in practice - but the
+    gateway still handles wrap defensively rather than trusting that.
+    Comparing the raw values without modular arithmetic would report a huge
+    bogus loss burst at any wrap.
     """
-    return (current - previous - 1) % (UINT16_MAX + 1)
+    return (current - previous - 1) % (UINT32_MAX + 1)
 
 
 @dataclass(frozen=True)
