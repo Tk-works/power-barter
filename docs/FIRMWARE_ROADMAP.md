@@ -72,12 +72,20 @@ before Stage 8 adds the MAC tag.
 **Files:** `powerbarter_packet.h`, `gateway/packet.py`, `PACKET_FORMAT.md`,
 the shared byte fixture, `telemetry_raw` schema, ingest service.
 
-## Stage 5 — LoRa TX
+## Stage 5 — LoRa TX ✅
 
 Reuse the existing packet codec, send v2 packets over the now-proven SPI
 link. Plaintext still — encryption is Stage 8, deliberately kept separate
 so a TX failure here is unambiguously a radio/protocol issue, not a crypto
 bug.
+
+**Result (2026-09-09):** 4/4 transmissions OK, heap flat, no brownout even
+without the decoupling caps (mitigated by a deliberately conservative
+2 dBm output power - kept at 2 dBm going into Stage 6 rather than raised,
+since the caps still aren't installed). Measured airtime 290 ms for the
+40-byte v2 frame at SF9/125kHz/CR4-5, matching a from-scratch formula
+recomputation (~287.7 ms) - fed back into `PACKET_FORMAT.md` section 5,
+resolving the recompute/re-measure flag left there at Stage 4.
 
 ## Stage 6 — LoRa RX + two-node link
 

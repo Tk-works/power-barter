@@ -201,18 +201,24 @@ remain trustworthy and should still be recorded.
 
 ## 5. Airtime and duty cycle
 
-**Not yet recomputed for v2's 40-byte frame** (was 36 bytes at v1) — the
-table below is left as originally computed rather than silently replaced
-with new numbers, since a rough independent check during the v2 change
-suggested a different formula/rounding may have been used originally (v1
-SF9 recomputed via the standard Semtech formula came out closer to ~270ms
-than the ~236ms below). Rather than introduce a second, possibly
-inconsistent set of "authoritative" figures, this needs a deliberate
-recomputation pass (and, per the note that already existed here, real
-on-hardware measurement) before Stage 5's TX cadence is finalised — not
-guessed at in passing during a packet-format edit. Directionally: a 40-byte
-frame will need somewhat longer airtime and duty cycle than shown below, and
-the eventual Stage 7 security MAC (+4 bytes, 44 total) a little more again.
+**Measured on real hardware at Stage 5** (2026-09-09): a 40-byte v2 frame at
+SF9, 125 kHz, CR 4/5, transmitted via RadioLib on the actual SX1278/Ra-01
+hardware, measured **290 ms** airtime (wall-clock around the blocking
+`transmit()` call). That is close to a from-scratch Semtech-formula
+recomputation for these parameters (~287.7 ms), which is the cross-check
+that actually matters here: it confirms the formula and this measurement
+agree, independent of whatever produced the v1-era table below. Duty cycle
+at the 60 s cadence used for this test: 290 ms / 60 s ≈ **0.48%**,
+comfortably under the 1% ISM limit.
+
+The table below is v1-era (36-byte frame) and was left as originally
+computed rather than silently replaced, since an independent recomputation
+during the v2 change suggested a different formula/rounding may have
+produced it (v1 SF9 recomputed came out closer to ~270 ms than the ~236 ms
+below). It still needs a proper recompute/re-measure pass across all SFs for
+the current 40-byte size (and again once Stage 7's security MAC brings it to
+44 bytes) — the one real number above is a first data point, not a full
+replacement of the table.
 
 Time-on-air for a 36-byte payload (v1 size) at 125 kHz bandwidth, coding rate
 4/5, 8-symbol preamble, explicit header (approximate):

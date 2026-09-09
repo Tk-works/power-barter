@@ -33,4 +33,26 @@ static const int PIN_LORA_DIO0  = 14;
 static const int PIN_I2C_SDA = 8;
 static const int PIN_I2C_SCL = 9;
 
+// --- LoRa radio parameters -------------------------------------------------
+// 433 MHz confirmed against the actual Ra-01 hardware on hand (not assumed).
+// BW/CR match what PACKET_FORMAT.md section 5's airtime table already
+// assumes, so measured airtime is comparable to that table rather than
+// silently testing under different conditions. SF9 is a reasonable starting
+// point balancing range against airtime - not yet range-tested.
+static const float LORA_FREQ_MHZ = 433.0f;
+static const float LORA_BW_KHZ   = 125.0f;
+static const uint8_t LORA_SF     = 9;
+static const uint8_t LORA_CR     = 5;   // denominator only: 5 = coding rate 4/5
+static const uint16_t LORA_PREAMBLE_LEN = 8;
+
+// Deliberately conservative for Stage 5's first-ever transmission: the
+// decoupling caps flagged back at Stage 3 still aren't installed, and a
+// smaller TX current spike is less likely to brown out an underdecoupled
+// supply rail. Raise this once the caps are in and Stage 6 needs real range.
+static const int8_t LORA_POWER_DBM = 2;
+
+// Private point-to-point sync word (RadioLib's own default) - deliberately
+// not LoRaWAN's public 0x34, since this has nothing to do with LoRaWAN.
+static const uint8_t LORA_SYNC_WORD = 0x12;
+
 #endif  // CONFIG_H
