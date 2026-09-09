@@ -105,9 +105,11 @@ void loop() {
                       (int)((int32_t)heap_now - (int32_t)heap_at_boot));
 
 #ifdef LED_BUILTIN
-        // The XIAO ESP32-S3 user LED is active-low; this toggles regardless
-        // of polarity, so it blinks either way and serves as a visual
-        // "firmware is running" check when no serial monitor is attached.
+        // Polarity is unconfirmed on this board (a YD-ESP32-S3, not the
+        // XIAO this comment originally assumed), so toggle rather than
+        // assert a level - it blinks either way, which is all this check
+        // needs: a visual "firmware is running" signal with no monitor
+        // attached.
         digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
 #endif
     }
