@@ -117,7 +117,12 @@ to isolate.
 
 ---
 
-## Stage 7 — Security design (documentation, no code)
+## Stage 7 — Security design (documentation, no code) ✅
+
+**Full design now in `docs/SECURITY.md`** — the summary below is kept as a
+quick reference; that document is the authority (exact byte-level nonce
+construction, MAC scope, key provisioning, and citation-precise LoRaWAN
+references for the report).
 
 Locked in with tk (2026-09-09): **AES-128-CTR encryption + AES-128-CMAC
 authentication**, explicitly LoRaWAN-*inspired* (report language: cite the
