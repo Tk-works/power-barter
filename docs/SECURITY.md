@@ -147,6 +147,36 @@ measurement at Stage 9 rather than trusting the formula alone (same
 discipline as Stage 5), but this is a good sign that the "scale down if
 airtime is compromised" contingency probably won't be needed.
 
+## 8a. Implementation note — why a portable AES, not mbedtls
+
+Decided at Stage 8, recorded here because it is the kind of choice a
+reviewer will reasonably ask about.
+
+ESP-IDF bundles mbedtls, and the ESP32-S3 has a hardware AES accelerator,
+so mbedtls is the obvious default. It was not used, for one reason:
+mbedtls is not available in the `native` host test environment, so using it
+would mean the crypto verified by `pio test -e native` is a *different
+implementation* from the one that ships on the device. That directly
+undermines the reason PlatformIO was chosen at Stage 1.
+
+The counter-argument is performance, and it does not survive contact with
+the numbers here: one secured frame costs 2 AES blocks for CTR plus 3 for
+CMAC — roughly 5 block operations, once per transmission interval.
+Software AES on a 240 MHz Xtensa is microseconds per block. Hardware
+acceleration matters for TLS at megabytes per second, not five blocks a
+minute, so the accelerator would be buying nothing measurable in exchange
+for a real loss of testability.
+
+AES-128 is also exactly specified (FIPS-197), so "is this implementation
+correct?" has a definitive answer rather than an argued one: the host tests
+pin it against the specification's own known-answer vector, and CMAC
+against all four RFC 4493 vectors. A bespoke-but-wrong cipher would pass
+any round-trip test; only a standard vector catches that.
+
+Encryption direction only is implemented — CTR uses the forward cipher for
+both directions and CMAC only ever encrypts, so the AES inverse cipher is
+dead code for this protocol and is not written.
+
 ## 9. What Stage 8 and 9 actually test
 
 - **Stage 8 (host-tested, `native` env, no hardware):** AES-CTR encrypt/

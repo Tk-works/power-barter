@@ -9,7 +9,7 @@ docs/PACKET_FORMAT.md actually agree, which is the property that matters
 and the one that cannot be checked any other way without hardware.
 
 Regenerate the fixture after any wire-format change:
-    g++ -std=c++17 -I firmware/include firmware/test/test_packet.cpp -o /tmp/tp
+    g++ -std=c++17 -I firmware/include firmware/test/test_packet/test_packet.cpp -o /tmp/tp
     /tmp/tp --emit-fixture gateway/tests/fixtures/packet_v2.bin
 """
 
@@ -27,7 +27,7 @@ from gateway.packet import (
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "packet_v2.bin")
 
-# Must match reference_packet() in firmware/test/test_packet.cpp exactly.
+# Must match reference_packet() in firmware/test/test_packet/test_packet.cpp exactly.
 EXPECTED = dict(
     version=2,
     flags=FLAG_COUNTER_RESET | FLAG_TIME_UNSYNCED,

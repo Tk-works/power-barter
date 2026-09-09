@@ -3,3 +3,7 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Real AES key material - never commit (docs/SECURITY.md section 3).
+# The committed template is include/security_keys.h.example.
+include/security_keys.h

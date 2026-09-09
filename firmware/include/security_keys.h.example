@@ -1,0 +1,50 @@
+// Power Barter - per-node AES keys. TEMPLATE, NOT USABLE AS-IS.
+//
+// Copy this file to security_keys.h (same directory) and replace both key
+// arrays with real random bytes, then set POWERBARTER_KEYS_CONFIGURED to 1.
+//
+//     copy include\security_keys.h.example include\security_keys.h
+//
+// security_keys.h is gitignored and must stay that way. Key material does
+// not belong in version control even for a lab prototype - see SECURITY.md
+// section 3. This template is what is committed instead, so the expected
+// layout is documented without a real key ever entering git history.
+//
+// Generating 16 random bytes (PowerShell):
+//     -join ((1..16) | ForEach-Object { '0x{0:x2}, ' -f (Get-Random -Max 256) })
+//
+// K_ENC and K_MAC must be DIFFERENT from each other. Reusing one key for
+// both encryption and authentication is the exact key-separation failure
+// SECURITY.md section 3 exists to prevent - and it would not be caught by
+// any round-trip test, since everything still "works".
+//
+// LIMITATION, stated plainly rather than implied away: these are
+// compile-time pre-shared keys with no rotation and no secure
+// provisioning. That is appropriate for a bench-validation prototype and
+// is NOT how a deployed system should handle key material - the report
+// names per-device provisioning (optionally via a secure element such as
+// the ATECC608A) as future work.
+
+#ifndef SECURITY_KEYS_H
+#define SECURITY_KEYS_H
+
+#include <stdint.h>
+
+// Set to 1 once the placeholder keys below have actually been replaced.
+// Firmware that needs keys checks this and fails the build while it is 0,
+// so copying the template and forgetting to edit it is a loud compile
+// error rather than a node silently transmitting under an all-zero key.
+#define POWERBARTER_KEYS_CONFIGURED 0
+
+// PLACEHOLDERS - replace before use.
+static const uint8_t POWERBARTER_K_ENC[16] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t POWERBARTER_K_MAC[16] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+#endif  // SECURITY_KEYS_H

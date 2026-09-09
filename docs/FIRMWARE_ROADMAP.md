@@ -159,7 +159,41 @@ airtime is measured on hardware.
 or a new `SECURITY.md`) covering the above, reviewed before any code is
 written.
 
-## Stage 8 — AES-128-CTR + AES-CMAC implementation, host-tested
+## Stage 8 — AES-128-CTR + AES-CMAC implementation, host-tested ✅ (firmware side)
+
+**Result (2026-09-09):** 76 host checks passing, zero failures. Implemented
+as three framework-free modules under `firmware/src/crypto/` (`aes128`,
+`cmac`, `secure_frame`), compiled into the `native` env via
+`build_src_filter = -<*> +<crypto/>` so the tested code is byte-for-byte
+the code that ships — no mbedtls, for the reasons in `SECURITY.md` 8a.
+
+Verified against published standard vectors, not just self-consistency:
+FIPS-197 for AES-128, all four RFC 4493 vectors for CMAC (including the
+empty-message case, which is the only one exercising the padding branch).
+Protocol-level tests cover round-trip through the real packet codec,
+payload actually being encrypted (a `seal()` that forgot to encrypt would
+otherwise round-trip perfectly), **all 44 single-byte tamper positions
+rejected**, wrong-key rejection, malformed-length rejection, bare-v2
+downgrade rejection, and two nonce-reuse properties (differing `seq` and
+differing `node_id` must both change the ciphertext; the two payload blocks
+must not share keystream).
+
+Cross-implementation fixture emitted at
+`gateway/tests/fixtures/secured_frame_v3.bin` — the same discipline the
+plaintext codec uses, giving the Python side a known-answer target.
+
+**Still outstanding for this stage:** the gateway-side Python mirror
+(decrypt + verify + the replay-window check), tested against that fixture.
+Firmware can reach Stage 9 without it, but end-to-end to the backend needs
+it. Tracked as Stage 8b below.
+
+## Stage 8b — Gateway-side Python crypto mirror 🔴
+
+`gateway/` needs an independent implementation of the same construction,
+verified against `secured_frame_v3.bin` so the two cannot silently drift —
+exactly how `packet_v2.bin` keeps the plaintext codec honest. Plus the
+replay window: track last-accepted `seq` per `node_id`, reject anything not
+strictly greater (`SECURITY.md` section 7).
 
 Pure logic, no radio, no board needed — built and tested in the `native`
 PlatformIO environment against known AES test vectors, same philosophy as
