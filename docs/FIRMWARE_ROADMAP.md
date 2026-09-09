@@ -87,11 +87,29 @@ since the caps still aren't installed). Measured airtime 290 ms for the
 recomputation (~287.7 ms) - fed back into `PACKET_FORMAT.md` section 5,
 resolving the recompute/re-measure flag left there at Stage 4.
 
-## Stage 6 — LoRa RX + two-node link
+## Stage 6 — LoRa RX + two-node link ✅
 
 Two nodes exchanging plaintext v2 packets. This is also where the
 FSM-vs-FreeRTOS architecture question (deferred since Stage 0) gets settled
 properly, based on what RX actually demands (async DIO0 IRQ handling).
+
+**Architecture decided:** interrupt-driven flag on DIO0 checked in the main
+loop, not a dedicated FreeRTOS task - see the reasoning captured directly in
+`main.cpp`. No task earns its complexity here since nothing else on this
+node blocks anywhere near LoRa's own airtime.
+
+**Result (2026-09-09):** real two-node link over the air, not loopback -
+RX decoded every field byte-accurate against what TX sent (`v_bus`, `v_pv`,
+all three currents), across 100 consecutive packets (seq 0-99) with zero
+malformed/failed decodes from RF causes. RSSI -53 to -64 dBm, SNR 10-14 dB
+(healthy, expected drift from normal movement/multipath during a multi-
+minute test at close range). Heap settled at a flat -636 bytes from packet
+8 onward and held there for 92 straight packets - confirmed one-time
+RadioLib buffer allocation, not a leak. One anomalous zero-length decode
+failure at the very end traced to the module being physically bumped/
+dropped during testing (rssi=0/snr=0 confirmed it wasn't a real RF event) -
+mechanical, not a firmware or protocol issue; the decode-and-log path
+handled it exactly as designed rather than crashing or misinterpreting it.
 
 **Everything through here must work in plaintext before Stage 7 starts** —
 debugging crypto and radio bring-up simultaneously would make both harder
