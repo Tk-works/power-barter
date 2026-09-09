@@ -32,6 +32,7 @@ enum class Status {
     Ok,
     InitFailed,
     SendFailed,
+    ReceiveFailed,
 };
 
 // Configures SPI, resets and initialises the SX1278 via RadioLib, and
@@ -43,8 +44,24 @@ Status init();
 // for detail.
 Status send(const uint8_t *data, size_t len);
 
-// RadioLib's numeric status code from the most recent init()/send() call,
-// for logging - see RadioLib's Module.h for the RADIOLIB_ERR_* meanings.
+// Puts the radio into continuous receive mode with an interrupt-driven
+// flag on DIO0. Call once from setup() on a receiving node, after init().
+Status start_receive();
+
+// Non-blocking - safe to call every loop() iteration. Returns true and
+// fills buf/out_len if a packet has arrived since the last call (and
+// re-arms receive mode for the next one); returns false otherwise.
+// `max_len` must be at least PACKET_SIZE for a well-formed frame to fit.
+bool receive(uint8_t *buf, size_t max_len, size_t &out_len);
+
+// Valid only immediately after receive() returns true - RadioLib updates
+// these per-packet, so a call in between would return stale values.
+float rssi();
+float snr();
+
+// RadioLib's numeric status code from the most recent init()/send()/
+// start_receive()/receive() call, for logging - see RadioLib's Module.h
+// for the RADIOLIB_ERR_* meanings.
 int16_t last_error();
 
 }  // namespace radio
