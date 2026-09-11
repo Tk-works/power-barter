@@ -1,0 +1,183 @@
+================================================================================
+EVIDENCE ARTIFACT - Stage 2, toolchain bring-up
+================================================================================
+Captured     : 2026-09-09
+Hardware     : YD-ESP32-S3 (VCC-GND Studio DevKitC-1 clone), ESP32-S3-WROOM-1-N16R8
+Firmware     : firmware/src/main.cpp @ commit 553673b
+Purpose      : Prove the toolchain can build, flash and communicate with the
+               board, and capture a baseline (chip identity, free heap, reset
+               reason) for later stages to be compared against.
+Significance : Establishes the "normal" reset reason. Brownout-on-transmit was
+               the anticipated failure mode for later LoRa stages, and an
+               abnormal reset reason cannot be recognised without having first
+               observed a normal one.
+================================================================================
+
+
+--- A. FIRST RUN: board profile still misconfigured (PSRAM not detected) -------
+
+Context: platformio.ini had been corrected to board = esp32-s3-devkitc-1 with
+board_build.arduino.memory_type = qio_opi, but WITHOUT the -DBOARD_HAS_PSRAM
+build flag. Recorded because the failure is informative: memory_type configures
+the flash/PSRAM bus at toolchain level, but the Arduino framework only calls
+psramInit() when BOARD_HAS_PSRAM is defined.
+
+========================================
+Power Barter - sensing node
+Stage 2: toolchain bring-up diagnostic
+========================================
+Build      : Sep  9 2026 09:46:36
+Chip       : ESP32-S3 rev0, 2 core(s)
+CPU freq   : 240 MHz
+Flash      : 16777216 bytes
+PSRAM      : 0 bytes
+Free heap  : 370868 bytes  <- baseline
+Reset      : power-on
+----------------------------------------
+Heartbeat every 2s. Ctrl+C to exit monitor.
+
+[   1] uptime=4s  heap=370868 (+0 from boot)
+[   2] uptime=6s  heap=370244 (-624 from boot)
+[   3] uptime=8s  heap=370244 (-624 from boot)
+[   4] uptime=10s  heap=370244 (-624 from boot)
+
+
+--- B. AFTER ADDING -DBOARD_HAS_PSRAM: PSRAM correctly detected ----------------
+
+========================================
+Power Barter - sensing node
+Stage 2: toolchain bring-up diagnostic
+========================================
+Build      : Sep  9 2026 09:56:13
+Chip       : ESP32-S3 rev0, 2 core(s)
+CPU freq   : 240 MHz
+Flash      : 16777216 bytes
+PSRAM      : 8386279 bytes
+Free heap  : 370860 bytes  <- baseline
+Reset      : power-on
+----------------------------------------
+Heartbeat every 2s. Ctrl+C to exit monitor.
+
+[   1] uptime=4s  heap=370860 (+0 from boot)
+[   2] uptime=6s  heap=370236 (-624 from boot)
+[   3] uptime=8s  heap=370236 (-624 fr
+
+
+--- C. EARLIER RUN, native-USB CDC path (before single-cable change) -----------
+
+Context: captured while ARDUINO_USB_CDC_ON_BOOT=1 was still set, i.e. Serial
+routed to the ESP32-S3's native USB peripheral rather than the onboard CH343P
+bridge. Retained because it is the run that produced the original heap baseline
+of 373500 bytes, and because it documents the two-port behaviour of this board.
+
+========================================
+Power Barter - sensing node
+Stage 2: toolchain bring-up diagnostic
+========================================
+Build      : Sep  8 2026 23:56:24
+Chip       : ESP32-S3 rev0, 2 core(s)
+CPU freq   : 240 MHz
+Flash      : 16777216 bytes
+PSRAM      : 8386295 bytes
+Free heap  : 373500 bytes  <- baseline
+Reset      : power-on
+----------------------------------------
+Heartbeat every 2s. Ctrl+C to exit monitor.
+
+[   1] uptime=4s  heap=373500 (+0 from boot)
+[   2] uptime=6s  heap=373500 (+0 from boot)
+[   3] uptime=8s  heap=373500 (+0 from bo
+
+... (ran continuously; sampled again later in the same session) ...
+
+[  41] uptime=84s  heap=373500 (+0 from boot)
+[  42] uptime=86s  heap=373500 (+0 from boot)
+[  43] uptime=88s  heap=373500 (+0 from boot)
+[  44] uptime=90s  heap=373500 (+0 from boot)
+[  45] uptime=92s  heap=373500 (+0 from boot)
+[  46] uptime=94s  heap=373500 (+0 from boot)
+[  47] uptime=96s  heap=373500 (+0 from boot)
+[  48] uptime=98s  heap=373500 (+0 from boot)
+[  49] uptime=100s  heap=373500 (+0 from boot)
+[  50] uptime=102s  heap=373500 (+0 from boot)
+[  51] uptime=104s  heap=373500 (+0 from boot)
+[  52] uptime=106s  heap=373500 (+0 from boot)
+[  53] uptime=108s  heap=373500 (+0 from boot)
+[  54] uptime=110s  heap=373500 (+0 from boot)
+[  55] uptime=112s  heap=373500 (+0 from boot)
+[  56] uptime=114s  heap=373500 (+0 from boot)
+[  57] uptime=116s  heap=373500 (+0 from boot)
+[  58] uptime=118s  heap=373500 (+0 from boot)
+[  59] uptime=120s  heap=373500 (+0 from boot)
+[  60] uptime=122s  heap=373500 (+0 from boot)
+[  61] uptime=124s  heap=373500 (+0 from boot)
+[  62] uptime=126s  heap=373500 (+0 from boot)
+[  63] uptime=128s  heap=373500 (+0 from boot)
+[  64] uptime=130s  heap=373500 (+0 from boot)
+[  65] uptime=132s  heap=373500 (+0 from boot)
+[  66] uptime=134s  heap=373500 (+0 from boot)
+[  67] uptime=136s  heap=373500 (+0 from boot)
+[  68] uptime=138s  heap=373500 (+0 from boot)
+[  69] uptime=140s  heap=373500 (+0 from boot)
+[  70] uptime=142s  heap=373500 (+0 from boot)
+[  71] uptime=144s  heap=373500 (+0 from boot)
+
+
+--- D. ESPTOOL OUTPUT: independent confirmation of chip identity ---------------
+
+Context: the chip identification esptool performs before flashing is a second,
+independent source for the hardware identification claim (the module silkscreen
+being the first). Both agree: ESP32-S3 with 8 MB embedded PSRAM.
+
+esptool.py v4.11.0
+Serial port COM3
+Connecting....
+Chip is ESP32-S3 (QFN56) (revision v0.2)
+Features: WiFi, BLE, Embedded PSRAM 8MB (AP_3v3)
+Crystal is 40MHz
+MAC: 68:ee:8f:4e:9e:ac
+Uploading stub...
+Running stub...
+Stub running...
+Changing baud rate to 460800
+Changed.
+Configuring flash size...
+Flash will be erased from 0x00000000 to 0x00003fff...
+Flash will be erased from 0x00008000 to 0x00008fff...
+Flash will be erased from 0x0000e000 to 0x0000ffff...
+Flash will be erased from 0x00010000 to 0x0004efff...
+SHA digest in image updated
+Compressed 15104 bytes to 10430...
+Wrote 15104 bytes (10430 compressed) at 0x00000000 in 0.4 seconds (effective 280.3 kbit/s)...
+Hash of data verified.
+Compressed 256368 bytes to 142083...
+Wrote 256368 bytes (142083 compressed) at 0x00010000 in 3.4 seconds (effective 597.1 kbit/s)...
+Hash of data verified.
+
+Leaving...
+Hard resetting via RTS pin...
+======================== [SUCCESS] Took 37.24 seconds ========================
+
+
+================================================================================
+OBSERVATIONS FOR THE REPORT
+================================================================================
+
+1. Flash reported by the running firmware (16 777 216 bytes = 16 MB) contradicted
+   the board profile originally configured in platformio.ini (which assumed the
+   Seeed XIAO ESP32S3, 8 MB). This discrepancy is what first indicated the
+   physical board had been misidentified.
+
+2. PSRAM = 8 386 279 bytes (~8 MB) confirms the N16R8 variant, and is consistent
+   with both the module silkscreen ("ESP32-S3-N16R8") and esptool's independent
+   report ("Embedded PSRAM 8MB").
+
+3. The -624 byte heap step appears once, on the second heartbeat, then remains
+   flat. It reproduced identically across two independent flashes, which is the
+   evidence that it is a one-time allocation (UART driver buffer) rather than a
+   leak: a leak would not land on the same figure twice.
+
+4. Reset reason reads "power-on" in all runs, including after pressing the
+   physical RESET button (where "external pin" might be expected). Behaviour
+   attributed to how this board wires its reset line; recorded so that a later
+   abnormal value (particularly "BROWNOUT") is recognisable against it.

@@ -1,0 +1,199 @@
+================================================================================
+EVIDENCE ARTIFACT - Stage 6, two-node LoRa link (100 packets)
+================================================================================
+Captured     : 2026-09-09
+Hardware     : 2 x YD-ESP32-S3, each with SX1278 (Ra-01) and 433 MHz antenna.
+               Decoupling capacitors NOT fitted; both nodes at 2 dBm.
+               Bench range (both units on the same desk).
+Firmware     : firmware/src/main.cpp @ commit 351164e, built twice from one
+               codebase via PlatformIO environments node_tx / node_rx
+Radio config : 433.0 MHz, BW 125 kHz, SF9, CR 4/5, 2 dBm (both nodes)
+Payload      : packet v2, 40 bytes, plaintext (encryption arrives at Stage 9)
+Purpose      : Prove a genuine over-the-air link between two independent nodes -
+               transmit, receive, and decode every field correctly - as opposed
+               to a loopback or single-device test.
+================================================================================
+
+
+--- TRANSMITTING NODE ---------------------------------------------------------
+
+========================================
+Power Barter - sensing node
+Stage 6: LoRa TX node
+========================================
+Build      : Sep  9 2026 22:06:48
+Reset      : power-on
+Free heap  : 368752 bytes  <- baseline
+Radio      : 433.0 MHz, BW 125 kHz, SF9, CR4/5, 2 dBm
+Packet     : v2, 40 bytes
+----------------------------------------
+Radio init OK. Transmitting every 10s.
+
+[seq=   0] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+[seq=   1] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+
+
+--- RECEIVING NODE (full session) ---------------------------------------------
+
+Transmitted values for comparison (hardcoded placeholders on the TX node):
+    v_bus = 12.80 V, v_pv = 17.50 V, i_pv = 0.45 A, i_batt = 0.20 A,
+    i_load = 0.25 A, node_id = 1
+
+The receiver was started after the transmitter had already been running, which
+is why the first observed sequence number is 7 rather than 0. Sequence numbers
+are consecutive from that point on - no packets were lost during the session.
+
+ESP-ROM:esp32s3-20210327
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+entry 0x403c98d0
+
+========================================
+Power Barter - sensing node
+Stage 6: LoRa RX node
+========================================
+Build      : Sep  9 2026 22:14:00
+Reset      : power-on
+Free heap  : 368744 bytes  <- baseline
+Radio      : 433.0 MHz, BW 125 kHz, SF9, CR4/5, 2 dBm
+Packet     : v2, 40 bytes
+----------------------------------------
+Radio init OK. Listening...
+
+RX  node=1 seq=   7  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.8dB  heap=368196 (-548 from boot)  reset=power-on
+RX  node=1 seq=   8  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-57.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=   9  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  10  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-59.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  11  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  12  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-59.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  13  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  14  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-59.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  15  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-57.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  16  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=14.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  17  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  18  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  19  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=14.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  20  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-58.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  21  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  22  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  23  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  24  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  25  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  26  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  27  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  28  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=14.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  29  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  30  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  31  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  32  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  33  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  34  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  35  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-54.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  36  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  37  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=13.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  38  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=14.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  39  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-53.0dBm snr=14.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  40  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-64.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  41  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-59.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  42  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  43  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=13.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  44  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=13.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  45  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=11.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  46  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=11.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  47  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=11.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  48  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  49  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=11.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  50  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=10.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  51  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  52  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  53  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=10.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  54  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  55  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  56  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  57  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  58  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  59  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  60  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.8dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  61  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  62  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  63  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  64  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  65  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  66  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  67  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  68  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  69  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  70  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  71  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  72  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  73  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  74  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  75  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-60.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  76  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  77  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  78  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  79  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  80  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  81  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  82  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  83  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  84  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  85  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  86  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  87  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  88  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  89  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  90  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  91  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  92  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=11.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  93  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  94  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  95  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.0dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  96  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.5dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  97  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  98  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-62.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  node=1 seq=  99  v_bus=12.80V v_pv=17.50V i_pv=0.45A i_batt=0.20A i_load=0.25A  rssi=-61.0dBm snr=10.2dB  heap=368108 (-636 from boot)  reset=power-on
+RX  0 bytes, decode FAILED (expected 40)  rssi=-0.0dBm snr=0.0dB  reset=power-on
+
+
+================================================================================
+RESULTS
+================================================================================
+
+PACKETS RECEIVED       : 93 consecutive (seq 7 through 99 inclusive)
+PACKET LOSS            : 0 within the observed window - sequence numbers are
+                         consecutive throughout, with no gaps
+DECODE CORRECTNESS     : every field matched the transmitted values exactly on
+                         every packet (v_bus 12.80 V, v_pv 17.50 V, i_pv 0.45 A,
+                         i_batt 0.20 A, i_load 0.25 A, node_id 1)
+RSSI RANGE             : -53.0 to -64.0 dBm
+SNR RANGE              : +10.0 to +14.2 dB
+HEAP                   : settled at -636 bytes from boot at packet 8, then flat
+                         for the remaining 92 packets
+RESET REASON           : "power-on" throughout - no brownout, at 2 dBm without
+                         decoupling capacitors fitted
+
+
+================================================================================
+NOTES ON TWO OBSERVATIONS
+================================================================================
+
+1. RSSI AND SNR DRIFT. RSSI moved -58 -> -53 -> -62 dBm and SNR declined from
+   ~13.8 dB to ~10.0 dB over the session. Attributed to ordinary physical
+   variation during a multi-minute bench test (small movements of the boards or
+   antennas, multipath). Not a fault: the link margin remained very large
+   throughout - LoRa at SF9 can decode well below 0 dB SNR, so a double-digit
+   positive SNR represents a comfortable margin at this range and power.
+
+2. THE FINAL LINE (zero-length decode failure). This occurred when the module
+   was physically knocked during testing. It is NOT an RF or protocol event, and
+   the reported rssi = -0.0 dBm / snr = 0.0 dB is the evidence for that: a
+   genuine received signal, even noise, would report a non-trivial negative RSSI
+   (a noise floor around -100 to -120 dBm at this bandwidth). Exactly-zero on
+   both indicates the radio was not mid-reception, consistent with a spurious
+   interrupt caused by mechanical disturbance of the wiring.
+
+   Worth retaining rather than deleting, for two reasons: it documents that the
+   receive path handled an unexpected event without crashing or misinterpreting
+   it as valid data (the firmware logs malformed frames rather than silently
+   dropping them), and it is an honest record of the test conditions. The module
+   and wiring were inspected afterwards and found intact.

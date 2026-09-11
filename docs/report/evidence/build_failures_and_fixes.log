@@ -1,0 +1,145 @@
+================================================================================
+EVIDENCE ARTIFACT - build and configuration failures encountered, with fixes
+================================================================================
+Captured     : 2026-09-08 to 2026-09-09
+Purpose      : Record of defects found during bring-up and how each was
+               diagnosed. Retained deliberately: a development account that
+               shows only successes is less credible than one that shows the
+               failures and how they were isolated, and several of these were
+               caught by diagnostics that were designed in advance to catch
+               them.
+================================================================================
+
+
+--- 1. RadioLib API MISMATCH (Stage 6) ----------------------------------------
+
+Symptom: node_tx build failed after adding the receive path.
+
+src/comms/radio.cpp: In function 'radio::Status radio::start_receive()':
+src/comms/radio.cpp:57:31: error: no matching function for call to 'SX1278::setDio0Action(void (&)())'
+     lora.setDio0Action(on_dio0);
+                               ^
+In file included from .pio/libdeps/node_tx/RadioLib/src/modules/SX127x/SX1272.h:9,
+                 from .pio/libdeps/node_tx/RadioLib/src/RadioLib.h:87,
+                 from src/comms/radio.cpp:4:
+.pio/libdeps/node_tx/RadioLib/src/modules/SX127x/SX127x.h:701:10: note: candidate: 'void SX127x::setDio0Action(void (*)(), uint32_t)'
+     void setDio0Action(void (*func)(void), uint32_t dir);
+     ^~~~~~~~~~~~~
+.pio/libdeps/node_tx/RadioLib/src/modules/SX127x/SX127x.h:701:10: note:   candidate expects 2 arguments, 1 provided
+*** [.pio\build\node_tx\src\comms\radio.cpp.o] Error 1
+
+Cause : RadioLib 6.6.0 requires an explicit interrupt edge-direction argument.
+        The single-argument form appears in many older published examples.
+Fix   : lora.setDio0Action(on_dio0, RISING);
+Note  : the failure appeared in the node_tx build even though only the node_rx
+        role calls start_receive(), because radio.cpp compiles identically for
+        both roles - one fix covered both.
+
+
+--- 2. PSRAM NOT DETECTED AFTER BOARD PROFILE CORRECTION (Stage 2) ------------
+
+Symptom: after correcting the board profile, PSRAM read back as 0 bytes, having
+previously reported ~8 MB.
+
+    PSRAM      : 0 bytes            (regression)
+    PSRAM      : 8386279 bytes      (after fix)
+
+Cause : board_build.arduino.memory_type = qio_opi configures the flash/PSRAM bus
+        mode at toolchain level, but the Arduino framework only calls psramInit()
+        when the BOARD_HAS_PSRAM macro is defined. The macro was missing.
+Fix   : added -DBOARD_HAS_PSRAM to build_flags.
+Method: this was found by the Stage 2 diagnostic printing PSRAM size at boot,
+        i.e. by a baseline that existed specifically so regressions would be
+        visible. It would otherwise have gone unnoticed until something tried to
+        allocate from PSRAM.
+
+
+--- 3. DUPLICATE build_flags KEY (Stage 2) ------------------------------------
+
+Symptom: none observable - this was caught by inspection, not by failure.
+
+Cause : while fixing the PSRAM issue, a second `build_flags` key was introduced
+        into the same [env:seeed_xiao_esp32s3] section. In PlatformIO's INI
+        parsing the later key silently overrides the earlier one, which would
+        have discarded -DBOARD_HAS_PSRAM - reintroducing the exact bug being
+        fixed, with no error message.
+Fix   : consolidated into a single build_flags block.
+Note  : recorded because it is a silent-failure class of defect: the build would
+        have succeeded and the symptom (PSRAM = 0) would have looked like the
+        original problem recurring rather than a new one.
+
+
+--- 4. HOST COMPILER ABSENT FOR native TEST ENVIRONMENT -----------------------
+
+Symptom:
+
+    Processing * in native environment
+    Building...
+    'gcc' is not recognized as an internal or external command,
+    operable program or batch file.
+    'g++' is not recognized as an internal or external command,
+    operable program or batch file.
+    *** [.pio\build\native\test\test_packet.o] Error 1
+
+Cause : the native environment compiles with the host toolchain, and Windows
+        ships no C/C++ compiler by default.
+Fix   : installed MinGW-w64 (WinLibs build) and added its bin directory to PATH.
+Note  : a subsequent failure of the same command after installation was traced
+        to VS Code having been launched before the PATH change - the editor
+        inherits environment variables at launch and does not refresh them for
+        new terminal tabs. Resolved by fully restarting VS Code.
+
+
+--- 5. SERIAL MONITOR SILENT AFTER FLASHING (Stage 2) -------------------------
+
+Symptom: firmware flashed successfully and the ROM bootloader log appeared, but
+no application output followed.
+
+    rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+    ...
+    entry 0x403c98d0
+    <nothing further>
+
+Cause : this board (YD-ESP32-S3) exposes two USB-C ports - one via a CH343P
+        USB-to-serial bridge ("COM"), one connected to the ESP32-S3's native USB
+        peripheral ("USB"). The firmware had ARDUINO_USB_CDC_ON_BOOT=1 set,
+        routing Serial output to the native USB port, while flashing and
+        monitoring were being done through the bridge port. The two are separate
+        physical connections.
+Diagnostic clue: the flashing log line "Hard resetting via RTS pin..." is
+        characteristic of a USB-to-serial bridge chip, not of native USB - which
+        is what identified which port was in use.
+Fix   : removed the native-USB CDC build flags so Serial returns to UART0 and
+        therefore to the bridge chip, allowing flashing and monitoring over a
+        single cable and port.
+
+
+================================================================================
+BOARD MISIDENTIFICATION (underlying cause of items 2, 3 and 5)
+================================================================================
+
+The project was initially configured for a Seeed XIAO ESP32S3. The physical
+hardware is a YD-ESP32-S3 (VCC-GND Studio), a DevKitC-1-layout clone carrying an
+ESP32-S3-WROOM-1-N16R8 module.
+
+Evidence that surfaced the discrepancy, in order:
+
+  1. The Stage 2 diagnostic reported Flash = 16 777 216 bytes (16 MB) where the
+     configured board profile assumed 8 MB.
+  2. The board has two USB-C ports labelled "COM" and "USB"; the genuine XIAO
+     ESP32S3 has one, and no USB-to-serial bridge chip.
+  3. The module silkscreen reads "ESP32-S3-N16R8".
+  4. esptool's own chip identification independently reported "Embedded PSRAM
+     8MB".
+
+Consequences corrected: board profile changed to esp32-s3-devkitc-1 with 16 MB
+flash and Octal PSRAM settings; the pin map was re-derived from scratch, because
+the original map used XIAO silkscreen labels (D0-D10) that do not exist on this
+board; and GPIO33-37 were excluded from all pin assignments, being reserved by
+the N16R8's in-package Octal PSRAM.
+
+Report relevance: the misidentification was caught by a diagnostic written to
+report chip identity at boot, before any pin-dependent code existed. Had the
+project proceeded to wire the radio using the XIAO pin map, the resulting
+failure would have presented as a wiring or radio fault rather than as a
+configuration error, and would have been considerably harder to isolate.

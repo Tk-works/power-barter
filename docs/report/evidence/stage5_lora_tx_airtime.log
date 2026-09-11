@@ -1,0 +1,104 @@
+================================================================================
+EVIDENCE ARTIFACT - Stage 5, first LoRa transmission and airtime measurement
+================================================================================
+Captured     : 2026-09-09
+Hardware     : YD-ESP32-S3 + SX1278 (Ra-01), 433 MHz antenna attached,
+               decoupling capacitors NOT fitted
+Firmware     : firmware/src/main.cpp + comms/radio.cpp @ commit bead494
+Radio config : 433.0 MHz, BW 125 kHz, SF9, CR 4/5, 2 dBm output, 8-symbol preamble
+Payload      : packet v2, 40 bytes (placeholder field values; real sensor data
+               is Stage 10 onward)
+Purpose      : Transmit a real, encoded v2 packet over the radio and measure
+               actual time-on-air.
+================================================================================
+
+NOTE ON OUTPUT POWER: 2 dBm was chosen deliberately rather than a conventional
+10-14 dBm bring-up value, because the decoupling capacitors identified as
+necessary at Stage 3 were still not fitted. A smaller transmit current spike is
+less likely to brown out an inadequately decoupled supply rail. The diagnostic
+reports reset reason on every transmission specifically to detect that failure
+if it occurred.
+
+
+--- SERIAL OUTPUT -------------------------------------------------------------
+
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fce3808,len:0x4bc
+load:0x403c9700,len:0xbd8
+load:0x403cc700,len:0x2a0c
+entry 0x403c98d0
+
+========================================
+Power Barter - sensing node
+Stage 5: LoRa TX
+========================================
+Build      : Sep  9 2026 21:43:02
+Reset      : power-on
+Free heap  : 368752 bytes  <- baseline
+Radio      : 433.0 MHz, BW 125 kHz, SF9, CR4/5, 2 dBm
+Packet     : v2, 40 bytes
+----------------------------------------
+Radio init OK.
+
+[seq=   0] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+[seq=   1] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+[seq=   2] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+[seq=   3] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+
+
+================================================================================
+MEASURED RESULT AND ITS VALIDATION
+================================================================================
+
+MEASURED TIME-ON-AIR: 290 ms
+  Method: wall-clock, via micros() taken immediately before and after RadioLib's
+  blocking transmit() call. This therefore includes any driver overhead around
+  the transmission, not purely the on-air symbol time.
+
+INDEPENDENT CROSS-CHECK: 287.7 ms
+  Computed from the standard Semtech LoRa time-on-air formula for the same
+  parameters (PL = 40 bytes, SF9, BW 125 kHz, CR 4/5, 8-symbol preamble,
+  explicit header, CRC on, no low-data-rate optimisation):
+
+      Ts          = 2^SF / BW = 512 / 125000       = 4.096 ms
+      n_payload   = 8 + ceil((8*40 - 4*9 + 44) / (4*9)) * 5
+                  = 8 + ceil(328/36) * 5 = 8 + 10*5 = 58 symbols
+      T_payload   = 58 * 4.096 ms                  = 237.568 ms
+      T_preamble  = (8 + 4.25) * 4.096 ms          =  50.176 ms
+      T_packet    = 237.568 + 50.176               = 287.744 ms
+
+  Agreement to ~2 ms (0.8%) between an independent formula and a hardware
+  measurement is the meaningful result here - it validates the calculation
+  method, which can then be trusted for configurations not yet measured.
+
+DUTY CYCLE at the 60 s reporting cadence:
+      290 ms / 60 s = 0.48%   (comfortably within a 1% ISM allowance)
+
+CONSEQUENCE FOR THE SECURITY WORK (see docs/SECURITY.md section 8):
+  Re-running the same formula for the 44-byte v3 frame (v2 + 4-byte MAC) yields
+  the SAME symbol count, because the formula's ceiling function maps both 40 and
+  44 bytes to the same value at SF9:
+      n_payload   = 8 + ceil((8*44 - 4*9 + 44) / (4*9)) * 5
+                  = 8 + ceil(360/36) * 5 = 8 + 10*5 = 58 symbols   (identical)
+  i.e. the message authentication code is expected to cost approximately zero
+  additional airtime at SF9. To be confirmed by measurement at Stage 9.
+
+
+================================================================================
+OTHER OBSERVATIONS
+================================================================================
+
+1. No brownout occurred across all transmissions, at 2 dBm, without decoupling
+   capacitors fitted. This does not establish that higher power would be safe -
+   transmit current rises substantially with output power.
+
+2. Heap shows a single -496 byte step at first transmission (RadioLib
+   allocation), then remains flat - the same one-time-allocation signature seen
+   at Stage 2, not a leak.
+
+3. Airtime is identical (290 ms) on every transmission, as expected for a
+   fixed-length payload at fixed radio parameters.

@@ -1,0 +1,89 @@
+================================================================================
+EVIDENCE ARTIFACT - Stage 3, SX1278 SPI bring-up
+================================================================================
+Captured     : 2026-09-09
+Hardware     : YD-ESP32-S3 + SX1278 (Ra-01, 433 MHz), antenna attached,
+               decoupling capacitors NOT yet fitted
+Firmware     : firmware/src/main.cpp + comms/lora_link.cpp @ commit a4a46ec
+Pin map      : SCK=GPIO12, MISO=GPIO13, MOSI=GPIO11, NSS=GPIO10,
+               RESET=GPIO4, DIO0=GPIO14
+Purpose      : Prove raw SPI communication with the radio by reading RegVersion
+               (address 0x42), which genuine SX1276/77/78 silicon returns as
+               0x12 per datasheet.
+Method note  : Performed at raw register level rather than through RadioLib,
+               deliberately. A failure at this level is unambiguously electrical
+               (wiring, power, dead module); a failure inside a library's init()
+               routine is harder to localise.
+================================================================================
+
+
+--- A. FIRST ATTEMPT: no response from the module ------------------------------
+
+========================================
+Power Barter - sensing node
+Stage 3: SX1278 SPI bring-up
+========================================
+Build      : Sep  9 2026 20:02:00
+Reset      : power-on
+Free heap  : 370704 bytes  <- baseline
+----------------------------------------
+Pins: SCK=12 MISO=13 MOSI=11 NSS=10 RESET=4 DIO0=14
+Probing RegVersion (0x42) every 2s. Expect 0x12.
+
+[uptime=   4s] RegVersion=0x00  MISMATCH - check wiring/power    heap=370472 (-232 from boot)  reset=power-on
+[uptime=   6s] RegVersion=0x00  MISMATCH - check wiring/power    heap=370472 (-232 from boot)  reset=power-on
+[uptime=   8s] RegVersion=0x00  MISMATCH - check wiring/power    heap=370472 (-232 from boot)  reset=power-on
+[uptime=  10s] RegVersion=0x00  MISMATCH - check wiring/power    heap=370472 (-232 from boot)  reset=power-on
+
+Diagnosis at the time: a stable 0x00 (rather than a fluctuating or 0xFF value)
+indicates the module is not responding at all - consistent with the module being
+unpowered, held in reset, or a broken connection in the SPI/control lines, as
+opposed to a wrong-value or protocol-level problem. Note also that reset reason
+remained "power-on" throughout, ruling out brownout as the cause.
+
+Resolution: wiring fault, corrected by the operator.
+
+
+--- B. AFTER WIRING CORRECTION: module responds correctly ----------------------
+
+========================================
+Power Barter - sensing node
+Stage 3: SX1278 SPI bring-up
+========================================
+Build      : Sep  9 2026 20:02:00
+Reset      : power-on
+Free heap  : 370704 bytes  <- baseline
+----------------------------------------
+Pins: SCK=12 MISO=13 MOSI=11 NSS=10 RESET=4 DIO0=14
+Probing RegVersion (0x42) every 2s. Expect 0x12.
+
+[uptime=   4s] RegVersion=0x12  OK (matches SX1276/77/78)        heap=370472 (-232 from boot)  reset=power-on
+[uptime=   6s] RegVersion=0x12  OK (matches SX1276/77/78)        heap=370472 (-232 from boot)  reset=power-on
+
+
+--- C. SECOND BOARD ---------------------------------------------------------
+
+The same firmware was flashed to the second node and also returned RegVersion =
+0x12, confirming the result on two independent units rather than one.
+
+
+================================================================================
+OBSERVATIONS FOR THE REPORT
+================================================================================
+
+1. Reading RegVersion = 0x12 confirms three things simultaneously: the SPI bus
+   is wired and clocking correctly, the module has power, and the silicon is a
+   genuine SX127x-family device.
+
+2. The failure case is as useful as the success case. The diagnostic was written
+   to distinguish failure modes by value: 0x00 indicates no response (MISO stuck
+   low / unpowered / chip-select not reaching the device), 0xFF indicates a
+   floating MISO line, and any other non-0x12 value would suggest a signal swap
+   or a different chip. The observed stable 0x00 correctly pointed at wiring.
+
+3. No brownout occurred despite the decoupling capacitors not being fitted. This
+   is consistent with expectation: at this stage the radio is only clocked for
+   register reads (a few mA), not transmitting.
+
+4. Confirming on two independent boards guards against a result that happens to
+   work on one unit through, for example, a marginal connection.

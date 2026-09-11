@@ -1,0 +1,167 @@
+================================================================================
+EVIDENCE ARTIFACT - Stage 8, cryptographic implementation verification
+================================================================================
+Captured     : 2026-09-09
+Scope        : Host (native) verification only - no board involved. This stage is
+               pure logic and was therefore fully verifiable without hardware.
+Code         : firmware/src/crypto/{aes128,cmac,secure_frame}.cpp @ commit c305448
+Design doc   : docs/SECURITY.md
+Construction : AES-128-CTR for confidentiality + AES-CMAC (truncated to 4 bytes)
+               for authenticity. LoRaWAN-INSPIRED, not a LoRaWAN implementation.
+Purpose      : Establish that the implemented primitives are the real standard
+               algorithms (not merely self-consistent), and that the protocol
+               layer built on them behaves correctly - including refusing
+               tampered, replayed, and downgraded frames.
+================================================================================
+
+
+--- A. AES-128 KNOWN-ANSWER TEST (FIPS-197) -----------------------------------
+
+Run in isolation before anything was built on top of the primitive.
+
+got     : 69c4e0d86a7b0430d8cdb78070b4c55a
+expected: 69c4e0d86a7b0430d8cdb78070b4c55a
+AES-128 KAT PASS
+
+Key       : 000102030405060708090a0b0c0d0e0f
+Plaintext : 00112233445566778899aabbccddeeff
+Source    : FIPS-197 (Advanced Encryption Standard), Appendix C.1
+
+
+--- B. AES-CMAC KNOWN-ANSWER TESTS (RFC 4493) ---------------------------------
+
+Key: 2b7e151628aed2a6abf7158809cf4f3c
+
+RFC4493 len=0                PASS
+  got bb1d6929e95937287fa37d129b756746
+  exp bb1d6929e95937287fa37d129b756746
+RFC4493 len=16               PASS
+  got 070a16b46b4d4144f79bdd9dd04a287c
+  exp 070a16b46b4d4144f79bdd9dd04a287c
+RFC4493 len=40               PASS
+  got dfa66747de9ae63030ca32611497c827
+  exp dfa66747de9ae63030ca32611497c827
+RFC4493 len=64               PASS
+  got 51f0bebf7e3b9d92fc49741779363cfe
+  exp 51f0bebf7e3b9d92fc49741779363cfe
+
+ALL CMAC VECTORS PASS
+
+Note: the len=0 (empty message) case is included deliberately. It is the only
+one of the four that exercises CMAC's padding branch - the other three have
+complete final blocks and take the other path.
+
+
+--- C. FULL TEST SUITE --------------------------------------------------------
+
+$ g++ -std=c++17 -Wall -Wextra -I firmware/include \
+      firmware/test/test_crypto/test_crypto.cpp firmware/src/crypto/*.cpp -o /tmp/tc
+$ /tmp/tc
+
+test_aes128_matches_fips197
+test_cmac_matches_rfc4493
+test_frame_sizes_are_pinned
+test_round_trip_recovers_every_field
+test_payload_is_actually_encrypted
+test_tampering_is_rejected
+test_wrong_key_is_rejected
+test_malformed_frames_are_rejected
+test_nonce_never_repeats_across_seq
+test_two_payload_blocks_use_different_keystream
+test_constant_time_equal
+
+76 checks, 0 failures
+
+
+--- D. SEALED FRAME, BYTE LEVEL ----------------------------------------------
+
+Demonstrates the v3 frame structure directly. The plaintext v2 frame is shown
+alongside for comparison; note that the 8-byte header remains readable (the
+receiver needs node_id and seq before it can derive the nonce), while the
+32-byte payload region is replaced by ciphertext, and a 4-byte tag is appended.
+
+Sealed v3 frame (44 bytes):
+00000000: 0320 9210 15cd 5b07 f3b3 56f3 9058 9b26  . ....[...V..X.&
+00000010: efe4 9ab5 5b4c de8f ef66 b8c2 d0d5 d160  ....[L...f.....`
+00000020: a37d 8979 1155 d077 00f2 a8eb            .}.y.U.w....
+
+  byte  0      : 0x03           version 3 (sealed)
+  byte  1      : 0x20           flags (FLAG_TIME_UNSYNCED)
+  bytes 2-3    : 0x1092 LE      node_id = 4242
+  bytes 4-7    : 0x075bcd15 LE  seq = 123456789
+  bytes 8-39   : ciphertext     (32 bytes, AES-128-CTR)
+  bytes 40-43  : 0x00f2a8eb     truncated AES-CMAC tag
+
+Plaintext v2 frame for comparison (40 bytes, different test values):
+00000000: 0221 9210 ffff ffff 7f51 0100 0c62 d47b  .!.......Q...b.{
+00000010: d204 94fc 3e08 15f5 c6f5 40e2 0100 f1fb  ....>.....@.....
+00000020: 0900 ffc9 9a3b a7f4                      .....;..
+
+This sealed frame is committed as gateway/tests/fixtures/secured_frame_v3.bin,
+to serve as a known-answer target for the gateway's independent Python
+implementation - the same cross-implementation discipline already applied to the
+plaintext codec via packet_v2.bin.
+
+
+================================================================================
+WHAT EACH PROTOCOL TEST ESTABLISHES
+================================================================================
+
+These are negative (adversarial) tests: they supply deliberately invalid input
+and confirm the implementation refuses it. A PASS means the frame was correctly
+rejected.
+
+test_tampering_is_rejected
+    Flips one bit at EVERY one of the 44 byte positions in turn (44 separate
+    cases) and confirms each is rejected. Exhaustive rather than spot-checked,
+    because a MAC computed over the wrong byte range would still detect
+    tampering within the range it does cover, and a single spot-check could
+    therefore pass against a partially-wrong implementation.
+
+test_payload_is_actually_encrypted
+    Compares sealed bytes against plaintext bytes directly. Included because an
+    implementation that omitted the encryption step entirely would still
+    round-trip perfectly and pass every other test in the suite.
+
+test_malformed_frames_are_rejected
+    Includes presenting a bare, unauthenticated v2 frame and confirming refusal.
+    This is a downgrade-resistance property: the MAC covers the version byte, so
+    an attacker cannot alter 3 -> 2 undetected - but that protection is void if
+    the receiver still accepts unauthenticated v2 frames at all.
+
+test_nonce_never_repeats_across_seq
+    Confirms that identical sensor readings produce different ciphertext when
+    (a) the sequence number differs and (b) the node_id differs. This is the
+    property that the uint32 widening and NVS persistence of seq (introduced at
+    packet v2, Stage 4) exist to guarantee: nonce reuse under CTR mode is a
+    complete loss of confidentiality.
+
+test_two_payload_blocks_use_different_keystream
+    Confirms the per-block counter byte in the A_i construction works - the two
+    16-byte halves of one payload must not share keystream.
+
+test_constant_time_equal
+    Confirms tag comparison does not short-circuit on first difference, which
+    would leak timing information usable to forge a tag one byte at a time.
+
+
+================================================================================
+IMPLEMENTATION DECISION RECORDED HERE
+================================================================================
+
+AES is implemented in portable software rather than using mbedtls (which
+ESP-IDF bundles, with ESP32-S3 hardware AES acceleration available).
+
+Reason: mbedtls is unavailable in the `native` host test environment, so using
+it would mean the crypto verified by the host tests is a different
+implementation from the one that ships on the device. The performance argument
+for hardware acceleration does not apply at this scale - one secured frame
+costs approximately 5 AES block operations (2 for CTR, 3 for CMAC), once per
+transmission interval. Software AES on a 240 MHz Xtensa is microseconds per
+block.
+
+Only the encryption direction of AES is implemented: CTR mode uses the forward
+cipher in both directions, and CMAC only encrypts, so the inverse cipher is
+unreachable code for this protocol.
+
+Full reasoning: docs/SECURITY.md section 8a.
