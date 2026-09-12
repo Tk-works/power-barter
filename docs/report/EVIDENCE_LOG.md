@@ -128,8 +128,20 @@ Stated plainly so they are not mistaken for completeness:
 - **Meeting 4 is only partially transcript-backed** (`00:00`–`12:19`)
 - The **60 s transmission cadence** has not been reconciled with the supervisors'
   2–10 minute guidance
-- **433 MHz ICASA duty-cycle limits are unverified**; the original airtime table
-  assumed 868 MHz ISM rules
+- **ICASA 433 MHz check (2026-09-12), partially resolved.** Confirmed from the
+  primary source (NRFP 2021, NF8) that unlicensed non-specific SRD use of
+  433.05–434.79 MHz is permitted, and that this band gets **no mutual
+  interference protection** against the co-primary amateur radio allocation —
+  a citable limitation for link reliability. **Not resolved**: the exact
+  numeric e.r.p./duty-cycle limit, which the NRFP defers to the Spectrum
+  Regulations 2015's prescribed schedule — that document's fetched text has
+  no matching "433" entry. Working assumption (10 mW e.r.p., <10% duty cycle)
+  is unconfirmed. See `PACKET_FORMAT.md` §5.1. Duty cycle itself is not the
+  binding constraint under either the old 1% or this 10% figure (0.48%
+  measured); conducted power margin against the e.r.p. figure is thinner,
+  since e.r.p. includes antenna gain and conducted dBm does not — this is why
+  `LORA_POWER_DBM` was raised only 2→10 dBm and not further, pending the
+  actual annexure figure
 - Airtime is measured **only at SF9**
 
 ---

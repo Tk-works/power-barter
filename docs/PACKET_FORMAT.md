@@ -243,6 +243,61 @@ These figures are computed from the standard LoRa airtime formula and should
 be confirmed against measurement once hardware is in hand; they are a design
 guide, not measured values.
 
+### 5.1 South African regulatory context (ICASA)
+
+Checked 2026-09-12 against ICASA's own **National Radio Frequency Plan**
+(NRFP 2021, footnote **NF8, 430–440 MHz**) directly, rather than relying on
+generic web summaries, because this project's 433.05–434.79 MHz band is
+primarily allocated to the **amateur radio service** in South Africa, with the
+ISM/SRD use only a secondary designation:
+
+> "This frequency band is allocated to the amateur service in South Africa in
+> line with ITU Region 1. The sub-band 433.05 – 434.79 MHz, however, is also
+> designated as an ISM band in Region 1... Furthermore, the sub-band
+> 433.05 – 434.79 MHz can be used for non-specific short range devices on an
+> unlicensed basis in accordance with the prescribed Regulations. The
+> consequence of this is that the amateur service may not claim protection
+> from (in-band) emissions from ISM equipment operating in the band, nor can
+> ISM equipment and low power devices claim protection from amateur users
+> operating in the band." — NRFP 2021, NF8
+
+**Confirmed:** unlicensed non-specific SRD use of this sub-band is permitted.
+**Confirmed, and worth citing in Discussion/Limitations:** there is **no
+mutual interference protection** between this project's link and licensed
+amateur users of the same band — a real, citable constraint on link
+reliability for a LoRa-based design, independent of anything this project
+controls.
+
+**Not resolved from primary source:** the NRFP explicitly defers the numeric
+power/e.r.p. and duty-cycle limits to "the prescribed Regulations" (the
+Radio Frequency Spectrum Regulations, 2015). That document's own text, as
+fetched and searched here, does not contain a matching "433" entry — the
+limit likely sits in an annexure/schedule not captured in the fetched
+text. Working assumption, pending confirmation (e.g. from UCT EE department
+or a further ICASA schedule lookup): **10 mW e.r.p., <10% duty cycle**,
+consistent with the general ETSI-harmonised SRD figure South Africa's SRD
+rules typically track, and *not* the ~236 ms/0.39%-of-1% framing the v1-era
+table above assumed (that table cites a 1% duty-cycle limit, which appears to
+be the generic ITU/European framing rather than a confirmed South African
+figure).
+
+Two practical consequences already acted on:
+
+1. **Duty cycle is not the binding constraint either way.** At 290 ms
+   airtime / 60 s cadence (0.48%), the design sits under both the 1% figure
+   this document previously assumed *and* a stricter 10% SRD limit, with
+   comfortable margin.
+2. **Power margin is thinner than conducted dBm alone suggests**, because
+   the assumed limit is expressed in e.r.p. (radiated, including antenna
+   gain), not conducted output at the module. `LORA_POWER_DBM = 10` (raised
+   from 2 dBm in `config.h`, 2026-09-12) is conducted power; with a small
+   433 MHz whip/helical antenna (~0–2 dBi), radiated power lands close to
+   the assumed 10 mW e.r.p. ceiling, leaving little headroom. Documented in
+   `config.h` as the reason the setting has **not** been raised further.
+
+This is an explicitly declared open item, not a silent assumption — see
+`docs/report/EVIDENCE_LOG.md`.
+
 ## 6. Versioning
 
 `version` is byte 0 so that it can be read before anything else is trusted. A
