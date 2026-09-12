@@ -45,11 +45,22 @@ static const uint8_t LORA_SF     = 9;
 static const uint8_t LORA_CR     = 5;   // denominator only: 5 = coding rate 4/5
 static const uint16_t LORA_PREAMBLE_LEN = 8;
 
-// Deliberately conservative for Stage 5's first-ever transmission: the
-// decoupling caps flagged back at Stage 3 still aren't installed, and a
-// smaller TX current spike is less likely to brown out an underdecoupled
-// supply rail. Raise this once the caps are in and Stage 6 needs real range.
-static const int8_t LORA_POWER_DBM = 2;
+// Raised 2 -> 10 dBm on 2026-09-12, after 100 uF + 100 nF decoupling
+// capacitors were fitted at the transmitting node's module supply pins.
+// 2 dBm was the deliberately conservative first-transmission setting used
+// while the rail was undecoupled (Stages 5-6); ~6x the radiated power is a
+// meaningful step that verifies the decoupling under real transmit current
+// without going straight to maximum.
+//
+// NOT YET RAISED FURTHER, deliberately: the ICASA power and duty-cycle
+// limits for 433 MHz have not been verified for this project (open item,
+// see docs/PACKET_FORMAT.md section 5 and the evidence log). Indoor bench
+// range is low-risk regardless, but that should be resolved before any
+// extended or outdoor range testing, and before going above this.
+//
+// Note this affects current draw only - airtime and therefore duty cycle
+// are unchanged by output power.
+static const int8_t LORA_POWER_DBM = 10;
 
 // Private point-to-point sync word (RadioLib's own default) - deliberately
 // not LoRaWAN's public 0x34, since this has nothing to do with LoRaWAN.
