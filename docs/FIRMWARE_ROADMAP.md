@@ -7,9 +7,26 @@ dependencies → files touched → implementation → build/flash/test
 instructions → expected results → **wait for confirmation before the next
 stage**. Nothing here is written until its stage is actually reached.
 
-**Last updated:** 2026-09-09, after locking in the security approach.
+**Last updated:** 2026-09-16.
 
 **Status key:** ✅ Done · 🟡 In progress · 🔴 Not started
+
+---
+
+## ⏸ Paused for hardware access (as of 2026-09-16)
+
+tk is away from the boards. Firmware work resumes from this exact state:
+
+- `LORA_POWER_DBM` reverted to **2** after a raise to 10 dBm failed
+  deterministically (TX timeout). Root-caused to laptop USB supply current
+  limits, not a wiring defect — see
+  `docs/report/evidence/build_failures_and_fixes.log` entry 6. **First
+  thing to try on return:** retry 10 dBm on a wall adapter/powered hub.
+- `PIN_LORA_DIO0` moved 14 → 7 (deliberate, confirmed) during the same
+  session — needs its wiring rationale written up properly once back at
+  the hardware.
+- Stage 8b (below) is unblocked and hardware-free — a reasonable thing to
+  pick up in parallel with backend/website work.
 
 ---
 

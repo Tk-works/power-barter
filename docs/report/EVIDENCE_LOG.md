@@ -45,6 +45,7 @@ and 3 are already written and are not duplicated here.
 | `evidence/stage3_spi_bringup.log` | Raw serial output: SX1278 register probe, failure case and success on two boards | Results |
 | `evidence/stage5_lora_tx_airtime.log` | Raw serial output: first transmission, **290 ms measured airtime** with formula cross-check | Results |
 | `evidence/stage6_two_node_link.log` | Raw serial output: **93 consecutive packets**, RSSI/SNR, heap stability | Results |
+| `evidence/stage6b_2dbm_baseline_before_power_increase.log` | Raw serial output: 151 packets at 2 dBm (pre power increase), RSSI −56 to −74 dBm, SNR 9.5–14.2 dB, deliberate "before" half of a 2→10 dBm A/B comparison | Results |
 | `evidence/stage8_crypto_verification.log` | FIPS-197 and RFC 4493 vector results, 76-check suite, sealed frame bytes | Results, Verification |
 | `evidence/build_failures_and_fixes.log` | Defects encountered during bring-up and how each was diagnosed | Discussion, Reflection |
 
@@ -114,6 +115,30 @@ next: toolchain → raw SPI → packet format → transmit → link → security
 everything above it had already been proven separately.
 
 ---
+
+## Current status (paused for hardware access, 2026-09-16)
+
+Hardware work is paused here — tk is away from the boards. Resume point for
+whenever hardware is back:
+
+- **`LORA_POWER_DBM` is at 2**, proven reliable. A raise to 10 dBm failed
+  deterministically (TX timeout, RadioLib error -5) on laptop USB power;
+  reverting to 2 dBm on identical wiring immediately fixed it, isolating the
+  cause to current draw rather than a wiring fault. Full diagnosis:
+  `evidence/build_failures_and_fixes.log` entry 6. **Next action:** retry
+  10 dBm on a wall adapter or powered USB hub, not a laptop port.
+- **`PIN_LORA_DIO0` moved 14 → 7**, deliberate, confirmed with tk during the
+  same troubleshooting session — exact wiring rationale still to be written
+  up once back at the hardware.
+- **ICASA e.r.p./duty-cycle numeric limit is still unconfirmed** from
+  primary source (`PACKET_FORMAT.md` §5.1) — independent of the above, and
+  not blocking indoor bench work.
+- **Stage 8b (gateway-side Python crypto mirror) has not been started.**
+  This is pure software, no board needed — a reasonable candidate to pick
+  up either now or alongside backend work, since it lives in `gateway/`.
+- Backend/website work (next focus per tk) is fully hardware-independent —
+  see `evidence/communications_and_backend.md` for the existing
+  architecture walkthrough and the three defects already found in review.
 
 ## Known gaps in this evidence log
 

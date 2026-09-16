@@ -114,6 +114,71 @@ Fix   : removed the native-USB CDC build flags so Serial returns to UART0 and
         single cable and port.
 
 
+--- 6. TX TIMEOUT AT RAISED LORA POWER (Stage 6, post-decoupling) --------------
+
+Symptom: after fitting 100 uF + 100 nF decoupling caps to the TX node and
+raising LORA_POWER_DBM from 2 to 10, every single transmission failed from
+the very first packet:
+
+    [seq=  26] TX FAILED  RadioLib error -5   heap=368256 (-496 from boot)  reset=power-on
+    [seq=  27] TX FAILED  RadioLib error -5   heap=368256 (-496 from boot)  reset=power-on
+    [seq=  28] TX FAILED  RadioLib error -5   heap=368256 (-496 from boot)  reset=power-on
+    [seq=  29] TX FAILED  RadioLib error -5   heap=368256 (-496 from boot)  reset=power-on
+
+Error -5 is RADIOLIB_ERR_TX_TIMEOUT, not RADIOLIB_ERR_INVALID_OUTPUT_POWER -
+meaning setOutputPower(10) was accepted (10 dBm is well inside the SX1278's
+default PA_BOOST range of 2-17 dBm, the same pin the working 2 dBm setting
+also uses). The radio was told to transmit and never raised DIO0/TxDone
+before RadioLib's internal timeout.
+
+Diagnosis, ruling out alternatives in order:
+  1. Antenna mismatch - ruled out, antenna was connected; SX127x also has no
+     automatic VSWR shutdown that would explain a clean DIO0-never-fires
+     timeout.
+  2. ESP32-S3 brownout-reset - ruled out. Every failed line still printed
+     reset=power-on; a genuine MCU brownout reset would re-read and print a
+     different reset reason on the next boot. The main chip never rebooted.
+  3. Slow-developing fault (thermal drift, a connector working loose) -
+     ruled out by the failure appearing on the very first packet, not after
+     N successful ones.
+  4. Physical/soldering fault from the new caps (bridge, cold joint) -
+     tested directly (see fix below) and ruled out.
+
+Fix / isolating test: reverted LORA_POWER_DBM 10 -> 2 and reflashed, on the
+identical, untouched wiring. TX immediately worked again:
+
+    [seq=   0] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+    [seq=   1] TX OK   airtime=290 ms   heap=368256 (-496 from boot)  reset=power-on
+
+This one test cleanly separates the two remaining hypotheses: if reverting
+power hadn't fixed it, the cause would have to be physical (a bad joint from
+the cap soldering); since it did, the cause is isolated to the 10 dBm
+current draw itself.
+
+Cause (working hypothesis, not yet independently confirmed on a different
+supply): the TX node was powered from a laptop USB port during this test.
+Laptop ports commonly current-limit around 500 mA and present a softer 5V
+rail than a dedicated wall adapter. The higher PA_BOOST transmit current at
+10 dBm most likely sagged the rail enough, specifically at the SX1278
+module, to glitch its internal state machine mid-transmit - without ever
+sagging the ESP32-S3's own (more brownout-tolerant) rail far enough to reset
+the main chip, which is consistent with every failed line still reading
+reset=power-on.
+
+Status: LORA_POWER_DBM kept at 2 (proven reliable) pending a re-test on a
+proper 5V wall adapter or powered USB hub. Not yet re-attempted as of this
+entry - hardware is temporarily inaccessible. See
+docs/report/evidence/stage6b_2dbm_baseline_before_power_increase.log for the
+matching 2 dBm RSSI/SNR baseline captured just before this test, intended as
+the "before" half of a 2->10 dBm comparison once the supply issue is
+resolved.
+
+Separately, PIN_LORA_DIO0 was rewired from GPIO 14 to GPIO 7 during this same
+troubleshooting session (deliberate, confirmed with tk) - full wiring
+rationale to be documented once back at the hardware to confirm exactly what
+prompted it.
+
+
 ================================================================================
 BOARD MISIDENTIFICATION (underlying cause of items 2, 3 and 5)
 ================================================================================
