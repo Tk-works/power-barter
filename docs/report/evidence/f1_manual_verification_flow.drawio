@@ -1,0 +1,186 @@
+<mxfile host="app.diagrams.net" modified="2026-09-17T00:00:00.000Z" agent="Power Barter" version="24.0.0" type="device">
+  <diagram id="f1-manual-verification" name="F1 manual verification">
+    <mxGraphModel dx="1100" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="2900" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="t1" value="Power Barter - F1 manual verification procedure" style="text;html=1;fontSize=18;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="520" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="t2" value="Companion to docs/FRONTEND_ROADMAP.md stage F1. Each diamond is a pass/fail gate." style="text;html=1;fontSize=11;align=left;verticalAlign=middle;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="48" width="560" height="20" as="geometry" />
+        </mxCell>
+
+        <mxCell id="pA" value="Phase A - baseline, no authentication" style="text;html=1;fontSize=12;fontStyle=1;align=left;fontColor=#2c5282;" vertex="1" parent="1">
+          <mxGeometry x="40" y="120" width="260" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="pB" value="Phase B - authentication happy path" style="text;html=1;fontSize=12;fontStyle=1;align=left;fontColor=#2c5282;" vertex="1" parent="1">
+          <mxGeometry x="40" y="530" width="260" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="pC" value="Phase C - adversarial probes" style="text;html=1;fontSize=12;fontStyle=1;align=left;fontColor=#2c5282;" vertex="1" parent="1">
+          <mxGeometry x="40" y="950" width="260" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="pD" value="Phase D - CSRF and server-side revocation" style="text;html=1;fontSize=12;fontStyle=1;align=left;fontColor=#2c5282;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1950" width="260" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="pE" value="Phase E - module level" style="text;html=1;fontSize=12;fontStyle=1;align=left;fontColor=#2c5282;" vertex="1" parent="1">
+          <mxGeometry x="40" y="2520" width="260" height="20" as="geometry" />
+        </mxCell>
+
+        <mxCell id="START" value="Start server&lt;br&gt;python -m uvicorn backend.app.main:app --reload" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#e6fffa;strokeColor=#2c7a7b;fontColor=#234e52;" vertex="1" parent="1">
+          <mxGeometry x="240" y="40" width="300" height="50" as="geometry" />
+        </mxCell>
+
+        <mxCell id="A1" value="GET /health" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="150" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="A2" value="schema_version = 3 and&lt;br&gt;decoder_stats climbing?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="220" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="A3" value="GET /telemetry/latest" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="340" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="A4" value="every row carries&lt;br&gt;source = synthetic?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="410" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="FA" value="Phase A fault&lt;br&gt;check startup banner, POWERBARTER_REPLAY,&lt;br&gt;schema version" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fde8e8;strokeColor=#c53030;fontColor=#742a2a;" vertex="1" parent="1">
+          <mxGeometry x="620" y="310" width="200" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="B1" value="POST /auth/login&lt;br&gt;valid credentials" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="560" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="B2" value="200, and both cookies set?&lt;br&gt;pb_session HttpOnly&lt;br&gt;pb_csrf readable by script" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="640" width="300" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="B3" value="GET /auth/me" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="770" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="B4" value="household_name and&lt;br&gt;node_ids populated?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="840" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="FB" value="Phase B fault&lt;br&gt;seeded database is not the one the server&lt;br&gt;opened, or wrong password" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fde8e8;strokeColor=#c53030;fontColor=#742a2a;" vertex="1" parent="1">
+          <mxGeometry x="620" y="740" width="200" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="C1" value="POST /auth/login&lt;br&gt;username that does not exist" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="980" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="C2" value="POST /auth/login&lt;br&gt;real username, wrong password" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="1060" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="C3" value="both 401, with byte-identical&lt;br&gt;response body?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="1140" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="C4" value="Fail login 6 times&lt;br&gt;on the same username" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="1260" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="C5" value="401 five times,&lt;br&gt;then 429 on the sixth?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="1340" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="C6" value="Now submit the&lt;br&gt;CORRECT password" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="1460" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="C7" value="still 429?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="1540" width="300" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="C8" value="GET /telemetry/latest&lt;br&gt;with no session cookie" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="1650" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="C9" value="returns every node's data?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="1730" width="300" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="C9N" value="Unexpected at F1&lt;br&gt;no scoping should exist yet" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fde8e8;strokeColor=#c53030;fontColor=#742a2a;" vertex="1" parent="1">
+          <mxGeometry x="620" y="1740" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="GAP" value="EXPECTED GAP, not a defect&lt;br&gt;nothing is scoped in F1 -&lt;br&gt;closing this is F2's entire job" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fffbea;strokeColor=#b7791f;fontColor=#744210;" vertex="1" parent="1">
+          <mxGeometry x="240" y="1840" width="300" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="FC" value="Phase C fault - a security property regressed&lt;br&gt;python -m pytest backend/tests/test_auth_api.py -v" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fde8e8;strokeColor=#c53030;fontColor=#742a2a;" vertex="1" parent="1">
+          <mxGeometry x="620" y="1330" width="200" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="D1" value="curl.exe POST /auth/logout&lt;br&gt;WITHOUT X-CSRF-Token" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="1980" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="D2" value="403?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="2060" width="300" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="D3" value="curl.exe POST /auth/logout&lt;br&gt;WITH X-CSRF-Token" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="2160" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="D4" value="200?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="2240" width="300" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="D5" value="GET /auth/me&lt;br&gt;reusing the SAME cookie jar" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="2340" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="D6" value="401?&lt;br&gt;proves revocation is server-side,&lt;br&gt;not just a deleted cookie" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="2420" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="FD" value="Phase D fault&lt;br&gt;CSRF check or session revocation regressed" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fde8e8;strokeColor=#c53030;fontColor=#742a2a;" vertex="1" parent="1">
+          <mxGeometry x="620" y="2160" width="200" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="E1" value="PyCharm console&lt;br&gt;hash_password same input twice" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="260" y="2550" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="E2" value="two hashes differ (salt),&lt;br&gt;verify_password True,&lt;br&gt;needs_rehash pbkdf2 True?" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="2630" width="300" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="FE" value="Phase E fault&lt;br&gt;python -m pytest backend/tests/test_password.py -v" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fde8e8;strokeColor=#c53030;fontColor=#742a2a;" vertex="1" parent="1">
+          <mxGeometry x="620" y="2640" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="DONE" value="F1 verified by hand" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#e6fffa;strokeColor=#2c7a7b;fontColor=#234e52;" vertex="1" parent="1">
+          <mxGeometry x="280" y="2770" width="220" height="50" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e01" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="START" target="A1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e02" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="A1" target="A2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e03" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="A2" target="A3"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e04" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="A2" target="FA"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e05" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="A3" target="A4"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e06" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="A4" target="B1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e07" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="A4" target="FA"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e08" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="B1" target="B2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e09" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="B2" target="B3"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e10" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="B2" target="FB"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e11" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="B3" target="B4"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e12" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="B4" target="C1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e13" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="B4" target="FB"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e14" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C1" target="C2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e15" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C2" target="C3"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e16" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C3" target="C4"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e17" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C3" target="FC"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e18" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C4" target="C5"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e19" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C5" target="C6"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e20" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C5" target="FC"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e21" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C6" target="C7"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e22" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C7" target="C8"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e23" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C7" target="FC"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e24" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C8" target="C9"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e25" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C9" target="GAP"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e26" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="C9" target="C9N"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e27" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="GAP" target="D1"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e28" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D1" target="D2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e29" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D2" target="D3"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e30" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D2" target="FD"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e31" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D3" target="D4"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e32" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D4" target="D5"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e33" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D4" target="FD"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e34" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D5" target="D6"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e35" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D6" target="E1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e36" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="D6" target="FD"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e37" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="E1" target="E2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e38" value="yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="E2" target="DONE"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e39" value="no" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="E2" target="FE"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,62 @@
+%% Power Barter - F1 manual verification procedure
+%% Companion to docs/FRONTEND_ROADMAP.md stage F1.
+%% This is the by-hand tour that complements the 148 automated tests: it is
+%% what a person does at a running server to confirm the same properties
+%% end to end. Each diamond is a pass/fail gate with an expected answer.
+flowchart TD
+    START(["Start server<br/>python -m uvicorn backend.app.main:app --reload"]) --> A1
+
+    %% ---------- Phase A: baseline, no authentication ----------
+    A1["GET /health"] --> A2{"schema_version = 3<br/>and decoder_stats climbing<br/>on repeat calls?"}
+    A2 -- no --> FA["Phase A fault<br/>check startup banner,<br/>POWERBARTER_REPLAY, schema version"]
+    A2 -- yes --> A3["GET /telemetry/latest"]
+    A3 --> A4{"every row carries<br/>source = synthetic?"}
+    A4 -- no --> FA
+    A4 -- yes --> B1
+
+    %% ---------- Phase B: authentication happy path ----------
+    B1["POST /auth/login<br/>valid credentials"] --> B2{"200, and both cookies set?<br/>pb_session HttpOnly<br/>pb_csrf readable by script"}
+    B2 -- no --> FB["Phase B fault<br/>seeded database is not the one<br/>the server opened, or wrong password"]
+    B2 -- yes --> B3["GET /auth/me"]
+    B3 --> B4{"household_name and<br/>node_ids populated?"}
+    B4 -- no --> FB
+    B4 -- yes --> C1
+
+    %% ---------- Phase C: adversarial probes ----------
+    C1["POST /auth/login<br/>username that does not exist"] --> C2["POST /auth/login<br/>real username, wrong password"]
+    C2 --> C3{"both 401, with<br/>byte-identical response body?"}
+    C3 -- no --> FC["Phase C fault - a security property regressed<br/>python -m pytest backend/tests/test_auth_api.py -v"]
+    C3 -- yes --> C4["Fail login 6 times<br/>on the same username"]
+    C4 --> C5{"401 five times,<br/>then 429 on the sixth?"}
+    C5 -- no --> FC
+    C5 -- yes --> C6["Now submit the<br/>CORRECT password"]
+    C6 --> C7{"still 429?"}
+    C7 -- no --> FC
+    C7 -- yes --> C8["GET /telemetry/latest<br/>with no session cookie"]
+    C8 --> C9{"returns every node's data?"}
+    C9 -- no --> C9N["Unexpected at F1<br/>no scoping should exist yet"]
+    C9 -- yes --> GAP["EXPECTED GAP, not a defect<br/>nothing is scoped in F1<br/>closing this is F2's entire job"]
+    GAP --> D1
+
+    %% ---------- Phase D: CSRF and server-side revocation ----------
+    D1["curl.exe POST /auth/logout<br/>WITHOUT X-CSRF-Token"] --> D2{"403?"}
+    D2 -- no --> FD["Phase D fault<br/>CSRF check or session revocation regressed"]
+    D2 -- yes --> D3["curl.exe POST /auth/logout<br/>WITH X-CSRF-Token"]
+    D3 --> D4{"200?"}
+    D4 -- no --> FD
+    D4 -- yes --> D5["GET /auth/me<br/>reusing the SAME cookie jar"]
+    D5 --> D6{"401?<br/>proves revocation is server-side,<br/>not just a deleted cookie"}
+    D6 -- no --> FD
+    D6 -- yes --> E1
+
+    %% ---------- Phase E: module level ----------
+    E1["PyCharm console<br/>hash_password same input twice"] --> E2{"two hashes differ (salt),<br/>verify_password True,<br/>needs_rehash pbkdf2 True?"}
+    E2 -- no --> FE["Phase E fault<br/>python -m pytest backend/tests/test_password.py -v"]
+    E2 -- yes --> DONE(["F1 verified by hand"])
+
+    classDef fault fill:#fde8e8,stroke:#c53030,color:#742a2a
+    classDef gap fill:#fffbea,stroke:#b7791f,color:#744210
+    classDef ok fill:#e6fffa,stroke:#2c7a7b,color:#234e52
+    class FA,FB,FC,FD,FE,C9N fault
+    class GAP gap
+    class START,DONE ok
