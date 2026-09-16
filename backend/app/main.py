@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.app.api import simulation, telemetry
+from backend.app.api import auth, simulation, telemetry
 from backend.app.api.ws import ConnectionManager
 from backend.app.config import Settings
 from backend.app.ingest.replay import ReplaySource
@@ -77,8 +77,19 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Power Barter backend", lifespan=lifespan)
 
-# Wide open for now - this runs on a lab machine/laptop behind no auth of any
-# kind yet. Tighten before this is ever reachable outside localhost.
+# Still wide open, and deliberately NOT patched up here.
+#
+# Note what this does and does not mean now that F1 has added cookie
+# authentication: a wildcard origin cannot be combined with credentialed
+# requests - browsers refuse to send cookies to `Access-Control-Allow-Origin:
+# *` unless Allow-Credentials is set, and the spec forbids setting both. So
+# this configuration cannot currently leak an authenticated response
+# cross-origin; it only permits unauthenticated reads, which is exactly the
+# exposure F2's server-side scoping closes.
+#
+# The planned fix is architectural rather than configuration: F3 serves the
+# built frontend from this same FastAPI app, making every request same-origin
+# and this middleware unnecessary. See docs/FRONTEND_ARCHITECTURE.md 10.2.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -86,6 +97,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
 app.include_router(telemetry.router)
 app.include_router(simulation.router)
 

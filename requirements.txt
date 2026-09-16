@@ -20,3 +20,11 @@ fastapi
 uvicorn[standard]
 websockets       # WebSocket support for /ws/live
 httpx            # test client for backend/tests (FastAPI TestClient)
+
+# Frontend stage F1 (authentication)
+argon2-cffi      # Argon2id password hashing - OWASP's first recommendation,
+                 # memory-hard so GPU/ASIC attacks gain little. See
+                 # backend/app/auth/password.py for why not bcrypt/PBKDF2.
+                 # PBKDF2-HMAC-SHA256 (stdlib) is implemented as a tested
+                 # fallback, so the backend still runs without this - just
+                 # with a weaker default for new hashes.

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class NodeSummary(BaseModel):
@@ -71,3 +71,43 @@ class DailyEnergy(BaseModel):
 class IngestResult(BaseModel):
     accepted: bool
     telemetry: TelemetryPoint
+
+
+# --- Authentication (F1) ---------------------------------------------------
+# Note what is absent by design: no model here carries password_hash, a
+# session token, or a token hash. The response shape is the contract, so
+# omitting them makes accidental exposure a schema change rather than a typo.
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    # Minimum length only. Composition rules ("one uppercase, one symbol") are
+    # deliberately not imposed: NIST SP 800-63B advises against them - they
+    # push users toward predictable substitutions without materially raising
+    # entropy - and recommends length plus a breached-password check instead.
+    # The breach check is not implemented here; it would need an external
+    # service or a local corpus, and is noted as future work rather than
+    # silently skipped.
+    new_password: str = Field(min_length=12)
+
+
+class UserProfile(BaseModel):
+    user_id: int
+    username: str
+    role: str
+    household_id: int
+    household_name: Optional[str] = None
+    node_ids: list[int] = []
+
+
+class SessionSummary(BaseModel):
+    session_id: str
+    created_at_utc: str
+    last_seen_utc: str
+    expires_at_utc: str
+    revoked: bool
+    current: bool = False

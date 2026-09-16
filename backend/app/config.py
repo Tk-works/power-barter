@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 ENV_DB = "POWERBARTER_DB"
 ENV_REPLAY = "POWERBARTER_REPLAY"
 ENV_REPLAY_INTERVAL_S = "POWERBARTER_REPLAY_INTERVAL_S"
+ENV_COOKIES_SECURE = "POWERBARTER_COOKIES_SECURE"
 
 DEFAULT_DB_PATH = "backend/power_barter.db"
 
@@ -51,6 +52,16 @@ class Settings(BaseModel):
     db_path: str = DEFAULT_DB_PATH
     replay_enabled: bool = True
     replay_interval_s: float = Field(default=5.0, gt=0)
+    # Whether session cookies carry the Secure flag (HTTPS only).
+    #
+    # Defaults to False, which is the uncomfortable but correct default for
+    # this project *today*: the lab and demo deployment is plain HTTP on
+    # localhost, and a Secure cookie would simply never be sent there, so
+    # login would appear broken for reasons nothing in the UI could explain.
+    # It MUST be enabled for any deployment reachable over a network. The
+    # startup banner states which way it is set precisely so this cannot be
+    # forgotten silently - see describe().
+    cookies_secure: bool = False
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -69,6 +80,9 @@ class Settings(BaseModel):
             db_path=env.get(ENV_DB, DEFAULT_DB_PATH),
             replay_enabled=env.get(ENV_REPLAY, "1") != "0",
             replay_interval_s=float(env.get(ENV_REPLAY_INTERVAL_S, "5")),
+            # Opt-IN rather than opt-out, matching the replay convention:
+            # "1" enables, anything else (including unset) leaves it off.
+            cookies_secure=env.get(ENV_COOKIES_SECURE, "0") == "1",
         )
 
     def describe(self) -> str:
@@ -77,4 +91,6 @@ class Settings(BaseModel):
         is generating synthetic data into this database."""
         mode = (f"replay ON every {self.replay_interval_s:g}s (synthetic data)"
                 if self.replay_enabled else "replay OFF (real data only)")
-        return f"db={self.db_path} | {mode}"
+        cookies = ("cookies Secure (HTTPS only)" if self.cookies_secure
+                   else "cookies NOT Secure - local/plain-HTTP use only")
+        return f"db={self.db_path} | {mode} | {cookies}"

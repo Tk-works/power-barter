@@ -163,7 +163,7 @@ is F1/F2 work, and a comment at the call site says so.
 
 ---
 
-## Stage F1 — Identity and authentication 🔴
+## Stage F1 — Identity and authentication ✅
 
 **Objective:** users, households, sessions, password hashing, login/logout.
 
@@ -184,6 +184,98 @@ rejected immediately; unauthenticated requests to protected endpoints return
 401; tests cover each.
 
 **Phase:** MVP.
+
+### Result (2026-09-16) ✅
+
+**Test count: 85 → 148** (63 added, 0 failures, no existing test modified).
+Schema version 2 → 3.
+
+**Decisions taken with tk before implementation:** many users per household
+(so two people in one home get separate logins and revoking one does not lock
+out the other); Argon2id via `argon2-cffi`; provisioning by CLI script plus a
+`--demo` seeding command.
+
+| New file | Purpose |
+|---|---|
+| `backend/app/auth/password.py` | Argon2id + PBKDF2 with self-describing PHC hash strings, prefix dispatch, `needs_rehash`, constant-work dummy verification |
+| `backend/app/auth/service.py` | Login sequence, CSRF double-submit, cookie policy |
+| `backend/app/auth/deps.py` | `current_user`, `require_csrf`, `require_role` (the last unused until F2) |
+| `backend/app/models/accounts.py` | Households, users, node binding, sessions, login-attempt history |
+| `backend/app/api/auth.py` | `/auth/login`, `/logout`, `/me`, `/sessions`, `/sessions/{id}`, `/password` |
+| `backend/scripts/create_user.py` | Provisioning CLI + `--demo` seeding |
+
+| New test file | Tests | Covers |
+|---|---:|---|
+| `test_password.py` | 20 | Both algorithms parametrised; salting; plaintext never in hash; prefix dispatch; rehash detection; Argon2 cost parameters pinned |
+| `test_accounts.py` | 25 | Case-insensitive usernames; one node ↔ one household; session resolve/revoke/expire/idle; disabled accounts; lockout window |
+| `test_auth_api.py` | 18 | Cookie flags; enumeration resistance; CSRF; session ownership; password-change revocation; upgrade-on-login end to end |
+
+**Two defects found by the tests during implementation, both real:**
+
+1. **`household_nodes` had a foreign key to `nodes`.** Three tests failed with
+   `IntegrityError`. The `nodes` table is populated on first telemetry
+   receipt, i.e. it means *"heard on air"*; ownership is an administrative
+   fact recorded when a node is **installed**, normally before it has ever
+   transmitted. The foreign key would have forced either blocking provisioning
+   on the radio working, or fabricating a `first_seen_utc` nothing observed.
+   Constraint dropped, reasoning recorded in the schema.
+2. **A session-expiry test was wrong, not the code.** It jumped to
+   lifetime-minus-one-second with no intervening activity, so the session was
+   already idle-expired hours earlier and the test proved nothing about the
+   absolute bound. Rewritten to keep the session deliberately *active* to the
+   lifetime — which now tests the property that actually matters: activity
+   cannot extend a session past its absolute expiry.
+
+**Verification — mutation testing.** Six defences reverted in a throwaway copy:
+
+| Mutation | Tests that failed |
+|---|---|
+| Session tokens stored raw instead of hashed | `test_raw_session_token_is_never_stored_anywhere_in_the_database` |
+| Unknown-user path made distinguishable (distinct message, no dummy hash) | `test_unknown_user_and_wrong_password_are_indistinguishable` |
+| CSRF check disabled | both CSRF tests |
+| Idle timeout and disabled-account checks removed | the idle-expiry and disabled-account session tests |
+| Password change leaves sessions alive; no ownership check on revoke | the session-ownership and password-change-revocation tests |
+| Upgrade-on-login disabled | `test_needs_rehash_flags_the_weaker_algorithm`, `test_login_upgrades_a_legacy_password_hash` |
+
+**Security decisions worth citing in the report:**
+
+- **Session tokens are stored as SHA-256 hashes, never raw.** Per
+  `FRONTEND_ARCHITECTURE.md` §6.1 the manager can read the database file
+  directly, so a stored raw token would be a working session for every
+  logged-in user. A fast hash is correct here (unlike for passwords) because
+  the token is 32 bytes of `secrets.token_urlsafe` entropy, not a
+  human-chosen string. The test scans **every text column in every table**,
+  so it still holds if a future change starts logging tokens elsewhere.
+- **Username enumeration resistance.** Unknown user, wrong password and
+  disabled account return byte-identical responses, and the unknown-user path
+  runs a real Argon2id verification against a dummy hash so response *timing*
+  does not leak either. This is the most commonly missed defence in
+  hand-rolled login code.
+- **Throttling is keyed on the submitted username whether or not it exists** —
+  otherwise "this one got throttled" is itself an enumeration signal. Failures
+  are counted only since the last success, so a recovered user is not left one
+  typo from lockout.
+- **Upgrade-on-login implemented, not just described.** PBKDF2 is a genuinely
+  tested fallback, which is what gives the upgrade path something real to
+  upgrade from.
+- **`cookies_secure` defaults to off**, because the demo runs on plain HTTP
+  and a Secure cookie would silently never be sent. The startup banner states
+  which way it is set so this cannot be forgotten in a networked deployment.
+- **No self-registration endpoint.** The community is permissioned
+  (`FRONTEND_ARCHITECTURE.md` §4.2) — admission is a community decision, so
+  accounts are provisioned by someone with shell access until manager-approved
+  join requests arrive in F10/F11. Passwords are never accepted as CLI
+  arguments (shell history, process table); the script prompts or generates.
+- **CORS left wide open deliberately**, with the reasoning recorded in
+  `main.py`: a wildcard origin *cannot* be combined with credentialed
+  requests, so it cannot leak an authenticated response — and F3's same-origin
+  deployment removes the middleware entirely rather than configuring it.
+
+**Known gaps carried into F2, commented at the call sites:** `/ingest/frame`
+is still unauthenticated, so its `source='real'` tag is only as trustworthy as
+network access to the host; `require_role` exists but no route uses it; and
+**nothing is scoped yet** — `/telemetry/latest` still returns every node to
+any caller. That is F2's entire job.
 
 ---
 

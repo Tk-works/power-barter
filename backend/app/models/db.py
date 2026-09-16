@@ -73,7 +73,17 @@ VALID_SOURCES = (SOURCE_REAL, SOURCE_SYNTHETIC)
 # SQLite's own PRAGMA user_version is used rather than a migrations table:
 # it is a single integer stored in the database header, needs no table of its
 # own, and cannot drift out of sync with the schema it describes.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+# --- Roles -----------------------------------------------------------------
+# A manager is also a member - they have a household like anyone else - so
+# these are capability levels, not mutually exclusive identities. Validated in
+# Python for the same reason `source` is: SQLite cannot add a CHECK constraint
+# via ALTER TABLE, so a migrated database could never carry a constraint a
+# fresh one had.
+ROLE_MEMBER = "member"
+ROLE_MANAGER = "manager"
+VALID_ROLES = (ROLE_MEMBER, ROLE_MANAGER)
 
 # Note on column order: `source` is deliberately last, matching where SQLite's
 # ALTER TABLE ... ADD COLUMN places it on a migrated database. A fresh database
@@ -120,6 +130,89 @@ CREATE TABLE IF NOT EXISTS telemetry_raw (
 );
 """
 
+# --- Identity tables (F1) --------------------------------------------------
+# Defined once and used by BOTH the fresh-create path (appended to TABLES) and
+# migration 3, so the two cannot drift apart. Every statement is
+# IF NOT EXISTS, which is what makes running it from either path safe.
+#
+# Ownership model (decided with tk, 2026-09-16): many users per household.
+# Two people in one home get separate logins sharing the same household and
+# its nodes, rather than sharing one credential - which also means revoking
+# one person's access does not lock out the other.
+AUTH_TABLES = """
+CREATE TABLE IF NOT EXISTS households (
+    household_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- COLLATE NOCASE so "Tokelo" and "tokelo" cannot become two accounts;
+    -- case-sensitive usernames are a well-known source of duplicate-identity
+    -- confusion and of failed logins that look like wrong passwords.
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    household_id INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    -- Self-describing PHC-format string ($argon2id$... / $pbkdf2-sha256$...),
+    -- so the algorithm travels with the hash and can be changed without a
+    -- migration. See backend/app/auth/password.py.
+    password_hash TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (household_id) REFERENCES households(household_id)
+);
+
+-- A node is physically in exactly one home, hence node_id as the primary key
+-- rather than a surrogate: the schema itself prevents a node being claimed by
+-- two households, which would make "my energy" ambiguous at the point F2
+-- starts enforcing scoping on it.
+--
+-- Deliberately NO foreign key to nodes(node_id), which the first draft had
+-- and the tests rejected. `nodes` is populated on first telemetry receipt, so
+-- it means "this node has been heard on air". Ownership is an administrative
+-- fact recorded when a node is installed, which is normally *before* it has
+-- ever transmitted. Requiring the nodes row first would either block
+-- provisioning until the radio works, or force a fabricated first_seen_utc /
+-- last_seen_utc - putting a claim in the data that nothing ever observed.
+-- The two facts are kept independent, and F2 joins them when scoping reads.
+CREATE TABLE IF NOT EXISTS household_nodes (
+    node_id INTEGER PRIMARY KEY,
+    household_id INTEGER NOT NULL,
+    bound_at_utc TEXT NOT NULL,
+    FOREIGN KEY (household_id) REFERENCES households(household_id)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    -- Public identifier, safe to log and to show in a "your active sessions"
+    -- list. Deliberately NOT the cookie value.
+    session_id TEXT PRIMARY KEY,
+    -- SHA-256 of the cookie token. The raw token is never stored, for the
+    -- same reason passwords are not: per docs/FRONTEND_ARCHITECTURE.md 6.1
+    -- the manager can read this database file directly, so anything stored
+    -- here should be useless if read. A stored raw token would be a
+    -- ready-to-use session for every logged-in user.
+    token_hash TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    last_seen_utc TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (user_id) REFERENCES users(user_id)
+);
+
+-- Backs login throttling, and doubles as the raw material for the
+-- authentication-events view in F11. Kept in the database rather than in
+-- process memory so a restart cannot clear a lockout in progress, and so the
+-- window is testable with controlled timestamps instead of real sleeps.
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    attempted_at_utc TEXT NOT NULL,
+    succeeded INTEGER NOT NULL
+);
+"""
+
 # Applied on every init_db(), fresh or migrated, so a database that predates an
 # index still acquires it. All are IF NOT EXISTS, so this is cheap and safe.
 INDEXES = """
@@ -129,11 +222,17 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_node_seq
     ON telemetry_raw(node_id, seq);
 CREATE INDEX IF NOT EXISTS idx_telemetry_source
     ON telemetry_raw(source);
+CREATE INDEX IF NOT EXISTS idx_sessions_user
+    ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_household_nodes_household
+    ON household_nodes(household_id);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_username_time
+    ON login_attempts(username, attempted_at_utc);
 """
 
 # Backwards-compatible alias: SCHEMA was the public name before versioning
 # existed, and is kept so any external caller or notebook still works.
-SCHEMA = TABLES + INDEXES
+SCHEMA = TABLES + AUTH_TABLES + INDEXES
 
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
@@ -176,9 +275,23 @@ def _migration_2_add_source(conn: sqlite3.Connection) -> None:
                             "source TEXT NOT NULL DEFAULT 'synthetic'")
 
 
+def _migration_3_add_identity_tables(conn: sqlite3.Connection) -> None:
+    """
+    F1 identity: households, users, household_nodes, sessions, login_attempts.
+
+    Runs the same AUTH_TABLES script the fresh-create path uses rather than a
+    hand-copied duplicate - a second copy would be free to drift, and the
+    whole point of versioning is that every database ends up in one shape.
+    Every statement is IF NOT EXISTS, so this is safe on a database that
+    somehow already has some of them.
+    """
+    conn.executescript(AUTH_TABLES)
+
+
 MIGRATIONS = (
     (1, _migration_1_add_v_pv_mv),
     (2, _migration_2_add_source),
+    (3, _migration_3_add_identity_tables),
 )
 
 
@@ -234,6 +347,7 @@ def init_db(conn: sqlite3.Connection) -> None:
                 _set_schema_version(conn, target)
     else:
         conn.executescript(TABLES)
+        conn.executescript(AUTH_TABLES)
         _set_schema_version(conn, SCHEMA_VERSION)
 
     conn.executescript(INDEXES)
