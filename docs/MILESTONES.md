@@ -29,7 +29,7 @@
 - [x] Evaluation metrics (Jain's, Gini, cost, unmet demand, service level, etc.)
 - [x] Backend: FastAPI + SQLite, REST + WebSocket, tested
 - [x] Gateway packet format designed, cross-language verified (C++ firmware ↔ Python decoder)
-- [ ] **Neighbour-level opt-in granularity** — new requirement from Meeting 4 (Simon: households should be able to share with specific neighbours, not just all-or-nothing community join). Not yet designed or implemented. 🔴
+- [ ] **Neighbour-level opt-in granularity** — new requirement from Meeting 4 (Simon: households should be able to share with specific neighbours, not just all-or-nothing community join). **Now designed** (`docs/FRONTEND_ARCHITECTURE.md` §4.2, §7; build stage F10 in `docs/FRONTEND_ROADMAP.md`); backend data model and implementation still outstanding. 🟡
 
 ---
 

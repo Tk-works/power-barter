@@ -131,6 +131,8 @@ These tiers are built as interchangeable mechanisms, not a linear replacement ch
 
 **4.5 Dashboard** — community view (aggregate power/PV/load/battery/grid/surplus), household view (own power/PV/SOC/consumption/points), barter view (offers, requests, transaction history), alerts (grid unstable, battery low, energy shortage, surplus available, **and ghost-load / abnormal consumption** — the "device left drawing power" case from the supervisor's heater story).
 
+**Design authority as of 2026-09-16: `docs/FRONTEND_ARCHITECTURE.md`** (roles, features, privacy model, RBAC matrix, page structure, technology decisions), with the staged build order in `docs/FRONTEND_ROADMAP.md`. Two corrections to the line above that emerged from that design work, recorded here so this section isn't read literally: there are **no "offers/requests"** — the implemented mechanism is pooled pro-rata allocation, not a market (confirmed with tk, 2026-09-16), so the barter view shows *allocation results and the reasoning behind them*; and **points do not purchase energy**, they record reciprocity.
+
 **4.6 Sensing node** — XIAO ESP32-S3 + current/voltage sensing on the DC bus + LoRa transceiver. Pipeline: acquisition → filtering → `P = VI` → energy accumulation (`E = ∫P dt`) → packet formation → LoRa TX → sleep. Deliberately does not touch AC mains or attempt inverter integration — that survey work (section 2, item 1) tells you what's realistic to read non-invasively if you go there at all.
 
 **4.7 LoRa link** — raw LoRa (not LoRaWAN, unless a reason emerges to need it). Parameters to sweep: spreading factor, bandwidth, coding rate, TX power, packet size. Metrics to log: RSSI, SNR, packet loss, range, latency, node energy consumption per transmission. Duty-cycle constraint from the packet format: at the default 36-byte/60s cadence, SF11/SF12 exceed a 1% ISM duty-cycle allowance (see `docs/PACKET_FORMAT.md` section 5) — the sweep must lengthen the interval at those spreading factors, not hold 60s throughout. RTL-SDR inspection of the raw PHY waveform was floated by the supervisor at Meeting 2 as an option — explicitly low-priority/optional, don't let it distract from getting the link itself working.
@@ -158,7 +160,7 @@ Feeds subsystem 4.6 (sensing node) directly; does not appear in the coordination
 - **Database:** SQLite
 - **Simulation:** Python, NumPy, Pandas, SciPy, Matplotlib
 - **Optimisation:** SciPy optimisation or Pyomo; CVXPY only if the formulation outgrows them
-- **Frontend:** Plotly Dash (fastest path to a working research dashboard) or React + TypeScript if a more polished app is wanted and time allows
+- **Frontend:** ~~Plotly Dash (fastest path to a working research dashboard) or React + TypeScript if a more polished app is wanted and time allows~~ — **superseded 2026-09-16: React + TypeScript (Vite, Tailwind + shadcn/ui, Recharts, session-cookie auth), see `docs/FRONTEND_ARCHITECTURE.md` section 10.** The Dash option assumed a single-user *research dashboard*; the agreed design is a two-role application with authentication and per-user data scoping, which is precisely where Dash's multi-user/RBAC story is weakest. Full comparison of rejected alternatives in that document
 
 ## 6. Repository layout
 
