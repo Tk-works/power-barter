@@ -1,0 +1,451 @@
+# Power Barter — Frontend Roadmap
+
+**Purpose:** live tracking document for the incremental frontend build-out,
+mirroring the per-stage pattern that has worked for `docs/FIRMWARE_ROADMAP.md`.
+Each stage follows: objective → engineering reasoning → dependencies → files
+touched → acceptance criteria → **confirm before the next stage**. Nothing is
+written here until its stage is actually reached.
+
+**Design authority:** `docs/FRONTEND_ARCHITECTURE.md`. This document is the
+build order; that one is the *what* and *why*.
+
+**Last updated:** 2026-09-16 (created; no stage started).
+
+**Status key:** ✅ Done · 🟡 In progress · 🔴 Not started · ⏸ Blocked
+
+---
+
+## Sequencing principle
+
+**Privacy and access control are built first, features second.** Retrofitting
+row-level scoping onto a working dashboard is how these systems end up leaky —
+the filtering gets added to the pages someone remembered, and the endpoint that
+returns everything survives because nothing visibly breaks. Stages F1–F3 exist
+to make the scoped path the *only* path before there is any UI worth leaking.
+
+A second ordering rule applies inside every stage: **backend contract first**
+(Pydantic models → OpenAPI) → **regenerate the typed client** → **build the UI
+against it**. Frontend types are never hand-written, for the same reason
+`packet_v2.bin` exists.
+
+---
+
+## Relationship to the hardware track
+
+Frontend work is **not blocked by hardware** and does not compete with it for
+equipment — but it does compete for time, and M4–M8 remain the critical path
+(`docs/MILESTONES.md`). The MVP is deliberately built against provenance-tagged
+replay data (decision, 2026-09-16), so real node data swaps in at Stage F4 with
+no frontend change.
+
+Recommended split while hardware is inaccessible: frontend stages F0–F5.
+When hardware returns, firmware takes priority again and frontend continues in
+whatever time remains.
+
+---
+
+## Stage F0 — Backend prerequisites ✅
+
+**Objective:** make the backend capable of supporting an authenticated,
+role-scoped, multi-user frontend. No UI in this stage.
+
+**Reasoning:** the frontend cannot be built honestly against the backend as it
+stands. `/telemetry/latest` returns every node, `/ws/live` broadcasts every
+node's data to every client, there is no user or household concept, and no
+authentication of any kind. Building UI first would mean building against an
+API whose shape must then change.
+
+This stage also closes three defects already identified in the 2026-09-11
+architecture review (`docs/report/evidence/communications_and_backend.md` §6.5),
+which are now blocking rather than merely outstanding:
+
+| Defect | Why it blocks the frontend |
+|---|---|
+| Two locks guarding one SQLite connection | The frontend adds concurrent readers to exactly the race currently masked by single-user load |
+| No synthetic/real provenance | The MVP data-source decision depends on distinguishing them |
+| No migrations | Every stage below changes the schema |
+
+**Sub-stages:**
+
+1. **Migrations** — `PRAGMA user_version` + ordered steps (not Alembic; see
+   `FRONTEND_ARCHITECTURE.md` §10.3). Every later schema change depends on this
+   existing first.
+2. **Shared lock** — `IngestService` takes `app.state.db_lock` instead of
+   creating its own.
+3. **Provenance** — `source` column on `telemetry_raw` (`real` / `synthetic`),
+   set by call site: `'real'` at the HTTP endpoint, `'synthetic'` in the replay
+   loop.
+4. **Config** — Pydantic Settings replacing scattered `os.environ.get()`.
+
+**Files:** `backend/app/models/db.py`, `backend/app/ingest/service.py`,
+`backend/app/ingest/replay.py`, `backend/app/main.py`, `backend/app/api/telemetry.py`,
+`backend/tests/`.
+
+**Acceptance:** existing 57 tests still pass; a new test asserts replay rows
+carry `source='synthetic'` and ingested rows `source='real'`; a migration test
+proves an old database gains the new column rather than failing on insert.
+
+**Phase:** MVP prerequisite.
+
+### Result (2026-09-16) ✅
+
+**Test count: 57 → 85** (28 added, 0 failures, 0 modifications to existing
+tests — the four changes are additive at the API level, which is itself
+evidence they did not alter existing behaviour).
+
+| New test file | Tests | Proves |
+|---|---:|---|
+| `backend/tests/test_migrations.py` | 10 | Fresh/current/legacy databases all reach `SCHEMA_VERSION`; a packet-v1 database gains `v_pv_mv` and then accepts an insert; an unversioned-but-current database is stamped rather than failing on duplicate column; rows and indexes survive migration |
+| `backend/tests/test_provenance.py` | 9 | Storage defaults to `synthetic`; `real` only when declared; invalid values rejected; provenance survives every read path; real and synthetic rows coexist and stay separable; the replay loop tags its own output |
+| `backend/tests/test_config.py` | 6 | Defaults match the previous inline values; replay truthiness is frozen to the exact `!= "0"` comparison; invalid interval rejected at construction |
+| `backend/tests/test_db_locking.py` | 4 (one skipped path) | `IngestService` uses the lock it is given; the real app wires **one** lock for reads and writes; the lock is held across the whole write |
+
+**Verification method — mutation testing.** Passing tests prove nothing on
+their own: a test that passes against both the broken and the fixed code has
+no diagnostic value. So each fix was reverted in a throwaway copy of the repo
+and the suite re-run, to confirm the tests actually fail on the original
+defect:
+
+| Mutation applied | Tests that failed | Interpretation |
+|---|---:|---|
+| `init_db()` reverted to `executescript(SCHEMA)` (pre-F0) | **7 of 10** migration tests | Legacy databases silently keep their old shape; the insert then dies with `sqlite3.OperationalError: no such column` |
+| `IngestService` ignores the passed lock, creates its own | **3 of 4** locking tests | Reproduces the original dual-lock defect exactly |
+| Provenance default flipped to `real` | 1 (the default-value guard) | Correct scope — the other 8 pass an explicit source, so they *should* be unaffected |
+| Replay truthiness "improved" to accept `false`/`off` | 1 (the frozen-semantics guard) | Catches the silent behaviour change that would turn replay on for anyone using `POWERBARTER_REPLAY=false` |
+
+The three tests that did **not** fail under the migration mutation are the
+fresh-database cases, which is correct: a fresh database was never the broken
+path.
+
+**Design decisions taken during implementation, with alternatives:**
+
+- **`PRAGMA user_version` over a migrations table** — a single integer in the
+  database header, no table of its own, cannot drift out of sync with the
+  schema it describes. Alembic rejected earlier as requiring SQLAlchemy.
+- **Idempotent column guards inside each migration** — necessary because
+  migrations are *retrofitted*: a database created just before F0 already has
+  `v_pv_mv` but still reports `user_version = 0`, so a naive runner would fail
+  on "duplicate column name". This case has its own test.
+- **`source` declared last in `TABLES`** — matches where `ALTER TABLE ... ADD
+  COLUMN` places it on a migrated database, so fresh and migrated databases
+  produce identical `SELECT *` ordering and nothing downstream can depend on
+  which path built the file.
+- **Provenance validated in Python, not a SQL `CHECK`** — SQLite cannot add a
+  CHECK via ALTER TABLE, so a migrated database could never carry a constraint
+  a fresh one had. Validating in the single function all writes pass through
+  keeps both paths identical.
+- **`synthetic` as the default everywhere** — the two failure directions are
+  not symmetric. Real data mislabelled as synthetic understates a result and is
+  recoverable; synthetic data mislabelled as real would corrupt the project's
+  central claim. The conservative default means a forgotten argument can only
+  under-claim.
+- **Plain `pydantic.BaseModel` + `from_env()` over `pydantic-settings`** — no
+  new dependency for four values, and explicit env binding is greppable where a
+  prefix convention is not. Revisit if the settings surface grows.
+- **Replay truthiness frozen byte-for-byte** (`!= "0"`) — every existing test
+  fixture and documented run command depends on it. The test records the trap
+  (`POWERBARTER_REPLAY=false` does *not* disable replay) rather than hiding it.
+- **Lock parameter kept optional** — standalone single-threaded instances
+  (every unit test) have nothing to race against; application wiring passes the
+  shared lock explicitly, and a test asserts it.
+
+**Also added:** `/health` now reports `schema_version`, so "did the migration
+run" is answerable without shell access to the database file; `TelemetryPoint`
+carries `source`, making provenance part of the JSON contract the dashboard is
+written against; startup logs `Settings.describe()` so a replay-on run is
+visible *before* a logging session rather than discovered afterwards in the
+data.
+
+**Known limitation recorded, not fixed here:** `/ingest/frame` tags incoming
+frames `real`, but the endpoint is still unauthenticated — so that claim is
+only as trustworthy as network access to the host. Authenticating the gateway
+is F1/F2 work, and a comment at the call site says so.
+
+---
+
+## Stage F1 — Identity and authentication 🔴
+
+**Objective:** users, households, sessions, password hashing, login/logout.
+
+**Reasoning:** nothing else can be scoped correctly until a request carries an
+identity. Chosen approach is server-side sessions in HttpOnly/Secure/SameSite
+cookies with Argon2id hashing — explicitly *not* the JWT-in-`localStorage`
+pattern the common FastAPI tutorials use, for revocability and XSS reasons
+recorded in `FRONTEND_ARCHITECTURE.md` §10.2.
+
+**Depends on:** F0 (migrations).
+
+**Includes:** user and household tables; `household ↔ node` binding (the thing
+that makes "my energy" expressible at all); login rate limiting with backoff;
+session revocation; CSRF tokens on mutations.
+
+**Acceptance:** login/logout work; passwords are Argon2id; a revoked session is
+rejected immediately; unauthenticated requests to protected endpoints return
+401; tests cover each.
+
+**Phase:** MVP.
+
+---
+
+## Stage F2 — Roles and server-side scoping 🔴
+
+**Objective:** role model, permission checks, and row-level filtering on every
+telemetry read.
+
+**Reasoning:** this is the stage that makes the privacy design real rather than
+documented. The rule is that **the server never sends data the user may not
+see** — filtering in the client is not access control. `/telemetry/latest`
+stops returning all nodes; `/ws/live` stops broadcasting to everyone and
+becomes per-subscriber filtered.
+
+**Depends on:** F1.
+
+**Acceptance — written as security tests, not UI tests:** a member session
+requesting another household's `node_id` receives 403 or an empty result, never
+data; a member cannot reach manager-only endpoints; a WebSocket subscriber
+receives only its own nodes' frames; manager reads of another household's
+detailed data write an audit-log entry. These assertions are the evidence that
+RBAC is enforced, and belong in the report.
+
+**Phase:** MVP.
+
+---
+
+## Stage F3 — Frontend skeleton 🔴
+
+**Objective:** React + TypeScript app on Vite, routing, auth flow, typed API
+client generated from OpenAPI, same-origin serving through FastAPI.
+
+**Reasoning:** establishing the generated-client pipeline before any feature UI
+means no hand-written types ever enter the codebase. Same-origin serving
+(FastAPI `StaticFiles`) eliminates the `allow_origins=["*"]` defect by
+architecture rather than configuration, and makes session cookies work
+naturally.
+
+**Depends on:** F1, F2.
+
+**Includes:** Vite + TS + Tailwind + shadcn/ui; React Router with role-aware
+route guards; TanStack Query; `openapi-typescript` generation wired into the
+build; login page; role-scoped navigation shells for both roles.
+
+**Acceptance:** `npm run build` output is served by FastAPI at a single origin;
+login works end-to-end against F1; a member and a manager see different
+navigation; regenerating the client after a backend schema change produces a
+type error at a deliberately-broken call site (proving the contract binding
+works).
+
+**Phase:** MVP.
+
+---
+
+## Stage F4 — Member energy views 🔴
+
+**Objective:** Dashboard and My Energy — the first genuinely useful screens.
+
+**Reasoning:** these validate the whole auth → scoping → client chain against
+real data shapes, and they are the screens that matter most to the physical
+deliverable. Built against provenance-tagged replay data; **real node data
+swaps in with no frontend change**, which is the payoff of the F0 provenance
+work.
+
+**Depends on:** F3.
+
+**Includes:** live PV/battery/load, SOC, net import/export, today's totals,
+node status, alerts placeholder, historical series, daily totals, PV
+self-consumption, counter-reset markers, and **provenance badges on every
+series**.
+
+**Backend:** `/telemetry/latest`, `/telemetry/history`, `/telemetry/daily`,
+`/ws/live` — all existing, all now scoped.
+
+**Acceptance:** a logged-in member sees only their own node's data; charts
+update live over WebSocket; synthetic and real rows are visually
+distinguishable; node-offline is distinguishable from zero-generation.
+
+**Phase:** MVP.
+
+---
+
+## Stage F5 — Insights (research views) 🔴
+
+**Objective:** mechanism comparison and the γ efficiency/fairness trade-off
+curve, in-product.
+
+**Reasoning:** **cheapest real feature available** — `/simulation/phases` and
+`/simulation/{phase}` already exist and serve the Phase 3/4/5 sweep results as
+JSON. It puts the project's actual research contribution on screen early, and
+it carries no personal data, so it needs no privacy work.
+
+**Depends on:** F3.
+
+**Acceptance:** no-sharing vs rule-based vs optimised comparison renders; the γ
+curve renders; the page degrades gracefully when a sweep CSV has not been
+generated (the endpoint already returns 404 for that case).
+
+**Phase:** MVP.
+
+---
+
+## Stage F6 — Manager operational views 🔴
+
+**Objective:** Community Dashboard, Devices & Communications, Analytics.
+
+**Reasoning:** mostly existing endpoints (`/nodes`, `/health`, `/simulation/*`),
+and it proves RBAC in the second direction — that a manager sees more, through
+the permitted path, with detailed member reads logged.
+
+**Depends on:** F2, F3, F5.
+
+**Acceptance:** fleet health and decoder statistics render; a manager viewing
+an individual household's detail produces an audit-log entry; a member cannot
+reach any of these routes.
+
+**Phase:** MVP.
+
+---
+
+## Stage F7 — Community aggregates 🔴
+
+**Objective:** community-level generation, consumption, exchange,
+self-sufficiency, grid dependence, fairness index — visible to members.
+
+**Reasoning:** first genuine privacy-engineering work: aggregates must be
+suppressed below a small-N floor (k ≈ 3–5), because with two households
+"community total minus mine" *is* the other household's data. At the current
+1–2 node prototype scale this is immediate, not theoretical.
+
+**Depends on:** F2, F4.
+
+**Acceptance:** aggregates render for members; below the participant floor the
+UI shows a suppression notice rather than a derivable total; a test asserts the
+suppression triggers.
+
+**Phase:** MVP.
+
+---
+
+## Stage F8 — Points ledger 🔴
+
+**Objective:** persist the points ledger and expose the member Power Barter
+page.
+
+**Reasoning:** moves settlement from offline pandas into the live system.
+`points_ledger()` currently computes in memory and stores nothing. The UI must
+present three things correctly that a naive implementation gets wrong: balances
+can legitimately be **negative**; the community total drifts **positive** with
+transfer losses (not zero-sum); and points **do not purchase energy** —
+allocation is need-based.
+
+**Depends on:** F0 (migrations), F2.
+
+**Acceptance:** balance and entries render; the non-zero-sum explanation is
+present; relative standing shows as a band, never a named leaderboard; a test
+asserts no endpoint exposes another household's raw balance to a member.
+
+**Phase:** MVP.
+
+---
+
+## Stage F9 — Allocation service and Sharing page 🔴
+
+**Objective:** run an allocation mechanism against live/replayed telemetry and
+show members what they gave, received, and why.
+
+**Reasoning:** the conceptual heart, deliberately sequenced after the ledger so
+results have somewhere to land. The explanation matters as much as the number:
+pro-rata allocation is only legitimate if it is legible, and this transparency
+is what replaces a price signal in a non-market design. The UI must state which
+regime applied — in **full coverage** a priority weight correctly has no
+effect, and hiding that produces an interface that appears to ignore the user.
+
+**Depends on:** F8.
+
+**Note:** mechanism selection goes through the existing registry convention
+(`PROJECT_STRUCTURE.md` §9) so rule-based and optimised remain swappable.
+
+**Acceptance:** surplus/deficit, given/received, pool share and regime render
+for the logged-in member; figures reconcile against `check_settled_conservation()`.
+
+**Phase:** Phase 2.
+
+---
+
+## Stage F10 — Participation, neighbour opt-in, need declarations 🔴
+
+**Objective:** member agency — participation state, **neighbour-level sharing
+scope**, and elevated-need declarations.
+
+**Reasoning:** closes Simon's outstanding Meeting 4 requirement (`MILESTONES.md`
+M2, still open) and completes the member's influence over the mechanism. Need
+declarations map to `rule_based_allocate()`'s `priority_weights` hook — the one
+fairness lever already built into the allocation function, and the designed
+substitute for bidding in a non-market system.
+
+**Depends on:** F9.
+
+**Security:** declarations are allocation-affecting writes — authenticated,
+rate-limited, audit-logged. Neighbour scope is consent data and belongs to the
+household; the manager can see the sharing topology's shape but cannot edit it.
+
+**Acceptance:** a declaration changes allocation in a shortfall scenario and
+provably does not in a full-coverage one; neighbour opt-in is mutual before any
+peer visibility unlocks.
+
+**Phase:** Phase 2.
+
+---
+
+## Stage F11 — Governance, audit and transparency 🔴
+
+**Objective:** the features that make "community-governed" and
+"security-by-design" demonstrable rather than asserted.
+
+**Includes:** rule/parameter store with published change log; manager
+Governance page; audit log view; **member-facing own-data access log**;
+settlement records and disputes; notifications.
+
+**Reasoning:** the own-data access log is the strongest privacy feature in the
+design — it converts the manager's routine access from an invisible privilege
+into an accountable one, which is the honest compensation for a deployment that
+cannot technically restrict that access (`FRONTEND_ARCHITECTURE.md` §6.1).
+
+**Depends on:** F10.
+
+**Phase:** Phase 2.
+
+---
+
+## Stage F12 — Ghost-load / abnormal consumption detection 🔴
+
+**Objective:** detect and surface unexpected standing load.
+
+**Reasoning:** an explicit `PROJECT_STRUCTURE.md` §4.5 requirement originating
+from the supervisor's heater story, and the natural home for any predictive
+modelling in this project (see the ML assessment parked 2026-09-16). Surface to
+the **household first**; the manager receives a flag, not the underlying trace.
+
+**Depends on:** F4, F11.
+
+**Phase:** Phase 2.
+
+---
+
+## Deferred to Future (not scheduled)
+
+Bilateral price-based trading with matching (a mechanism change, not a UI
+change); points-weighted allocation priority (a governance change with real
+fairness consequences); forecasting and scheduling (§4.9/4.10); blockchain
+ledger variant as a measured comparison; mobile app; multi-community
+federation; network-constraint modelling.
+
+---
+
+## Risk register
+
+| Risk | Mitigation |
+|---|---|
+| Frontend competes with M4–M8 hardware critical path | Stages are independently shippable; MVP stops at F8. htmx + Jinja retained as a lower-cost fallback framework (`FRONTEND_ARCHITECTURE.md` §10.1) |
+| Backend prerequisite work (F0–F2) is larger than it looks | It is also **independently valuable** — it closes three known defects and is needed whether or not the frontend ships |
+| Scope creep toward a full trading platform | The no-market decision is recorded and dated; any market feature is explicitly Future and requires changing `simulation/barter.py` |
+| Privacy work deferred "until later" | Sequenced first by design (F2 before any feature UI), with acceptance criteria written as security tests |
+| Demo has too few nodes for meaningful aggregates | Small-N suppression is a designed feature, not a bug — and is an honest limitations point |

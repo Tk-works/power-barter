@@ -30,6 +30,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from backend.app.models.db import SOURCE_SYNTHETIC
 from gateway.packet import PACKET_VERSION, FLAG_LOW_BATTERY, Telemetry, encode
 from simulation.cloud_model import cloudy_pv_profile
 from simulation.households import BatteryParams, Household
@@ -155,7 +156,12 @@ class ReplaySource:
         while not self._stop.is_set():
             for node in self.nodes:
                 frame = node.next_frame()
-                await ingest_service.ingest_frame(frame)
+                # Provenance stated explicitly at the call site rather than
+                # relying on the default: every row this loop produces is
+                # synthetic, and the project's headline deliverable is a *real*
+                # logged session, so the two must stay distinguishable once
+                # both exist in one table.
+                await ingest_service.ingest_frame(frame, source=SOURCE_SYNTHETIC)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=interval_s)
             except asyncio.TimeoutError:

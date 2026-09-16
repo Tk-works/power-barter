@@ -16,7 +16,7 @@ ingest.ingest_frame().
 from __future__ import annotations
 
 import asyncio
-import os
+import logging
 import threading
 from contextlib import asynccontextmanager
 
@@ -25,30 +25,46 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api import simulation, telemetry
 from backend.app.api.ws import ConnectionManager
+from backend.app.config import Settings
 from backend.app.ingest.replay import ReplaySource
 from backend.app.ingest.service import IngestService
 from backend.app.models import db
+
+log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Read at startup time, not import time, so tests can point each app
     # instance at its own DB (and disable replay) via env vars set just
     # before creating a TestClient.
-    replay_mode = os.environ.get("POWERBARTER_REPLAY", "1") != "0"
-    replay_interval_s = float(os.environ.get("POWERBARTER_REPLAY_INTERVAL_S", "5"))
-    db_path = os.environ.get("POWERBARTER_DB", "backend/power_barter.db")
+    settings = Settings.from_env()
+    app.state.settings = settings
+    log.info("Power Barter backend starting: %s", settings.describe())
 
-    app.state.conn = db.get_connection(db_path)
+    app.state.conn = db.get_connection(settings.db_path)
     db.init_db(app.state.conn)
+    log.info("Database schema version %d", db.schema_version(app.state.conn))
+
+    # One lock, shared by everything that touches this connection. The REST
+    # routes (api/telemetry.py) acquire app.state.db_lock; IngestService is
+    # handed that same object rather than making its own, because two
+    # different locks guarding one connection serialise nothing. See
+    # IngestService.__init__ for the full description of the defect this
+    # fixes.
     app.state.db_lock = threading.Lock()
     app.state.ws_manager = ConnectionManager()
-    app.state.ingest = IngestService(app.state.conn, on_reading=app.state.ws_manager.broadcast)
+    app.state.ingest = IngestService(
+        app.state.conn,
+        on_reading=app.state.ws_manager.broadcast,
+        lock=app.state.db_lock,
+    )
     app.state.replay_task = None
 
-    if replay_mode:
+    if settings.replay_enabled:
         app.state.replay_source = ReplaySource()
         app.state.replay_task = asyncio.create_task(
-            app.state.replay_source.run(app.state.ingest, interval_s=replay_interval_s)
+            app.state.replay_source.run(app.state.ingest,
+                                         interval_s=settings.replay_interval_s)
         )
 
     yield

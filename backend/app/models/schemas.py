@@ -51,6 +51,12 @@ class TelemetryPoint(BaseModel):
     batt_discharge_wh: Optional[float] = None
     load_wh: Optional[float] = None
     packets_missed: Optional[int] = None
+    # Provenance: "real" (relayed from a node via /ingest/frame) or
+    # "synthetic" (replay generator). Part of the JSON contract because the
+    # dashboard must badge every series - presenting synthetic data without
+    # marking it would undermine the one claim the project most needs to
+    # defend. See backend/app/models/db.py SOURCE_*.
+    source: str = "synthetic"
 
 
 class DailyEnergy(BaseModel):

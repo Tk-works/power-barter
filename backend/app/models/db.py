@@ -43,7 +43,43 @@ def _enrich(row: dict) -> dict:
     row["flag_names"] = [name for bit, name in FLAG_NAMES.items() if row["flags"] & bit]
     return row
 
-SCHEMA = """
+# --- Provenance ------------------------------------------------------------
+# Which pipeline a telemetry row came from. The project's headline deliverable
+# is "one real logged measurement session", and replay is on by default, so
+# rows from the synthetic generator and rows from a real node must never be
+# indistinguishable once both exist in the same table.
+#
+# SOURCE_SYNTHETIC is the default everywhere on purpose. The two failure
+# directions are not symmetric: real data mislabelled as synthetic is
+# recoverable and merely understates the result, whereas synthetic data
+# mislabelled as real would silently corrupt the one claim the project most
+# needs to defend. Defaulting to the conservative value means a forgotten
+# argument can only ever under-claim.
+SOURCE_REAL = "real"
+SOURCE_SYNTHETIC = "synthetic"
+VALID_SOURCES = (SOURCE_REAL, SOURCE_SYNTHETIC)
+
+# --- Schema versioning -----------------------------------------------------
+# Bump SCHEMA_VERSION and append a migration whenever TABLES changes shape.
+#
+# Why this exists: schema management used to be `CREATE TABLE IF NOT EXISTS`
+# alone, which is idempotent for "table absent" but does nothing for "table
+# present in an older shape". That is not theoretical - the v_pv_mv column was
+# added to this schema string at packet v2, and on any database created before
+# that change CREATE TABLE IF NOT EXISTS would silently skip, the column would
+# never be added, and the next insert would fail with "table telemetry_raw has
+# no column named v_pv_mv". Versioning closes that class of defect.
+#
+# SQLite's own PRAGMA user_version is used rather than a migrations table:
+# it is a single integer stored in the database header, needs no table of its
+# own, and cannot drift out of sync with the schema it describes.
+SCHEMA_VERSION = 2
+
+# Note on column order: `source` is deliberately last, matching where SQLite's
+# ALTER TABLE ... ADD COLUMN places it on a migrated database. A fresh database
+# and a migrated one therefore produce identical `SELECT *` column ordering,
+# so nothing downstream can behave differently depending on which path built it.
+TABLES = """
 CREATE TABLE IF NOT EXISTS nodes (
     node_id INTEGER PRIMARY KEY,
     label TEXT,
@@ -79,14 +115,81 @@ CREATE TABLE IF NOT EXISTS telemetry_raw (
     batt_discharge_wh REAL,
     load_wh REAL,
     packets_missed INTEGER,
+    source TEXT NOT NULL DEFAULT 'synthetic',
     FOREIGN KEY (node_id) REFERENCES nodes(node_id)
 );
+"""
 
+# Applied on every init_db(), fresh or migrated, so a database that predates an
+# index still acquires it. All are IF NOT EXISTS, so this is cheap and safe.
+INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_telemetry_node_time
     ON telemetry_raw(node_id, received_at_utc);
 CREATE INDEX IF NOT EXISTS idx_telemetry_node_seq
     ON telemetry_raw(node_id, seq);
+CREATE INDEX IF NOT EXISTS idx_telemetry_source
+    ON telemetry_raw(source);
 """
+
+# Backwards-compatible alias: SCHEMA was the public name before versioning
+# existed, and is kept so any external caller or notebook still works.
+SCHEMA = TABLES + INDEXES
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    cur = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    )
+    return cur.fetchone() is not None
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str,
+                            ddl: str) -> None:
+    """
+    Idempotent ALTER. Needed because migrations are being retrofitted onto
+    databases that already exist without a version stamp: such a database
+    reports user_version = 0 regardless of which columns it actually has, so a
+    migration must check rather than assume. Without this guard, stamping an
+    up-to-date-but-unversioned database would fail on "duplicate column name".
+    """
+    if column not in _columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
+
+def _migration_1_add_v_pv_mv(conn: sqlite3.Connection) -> None:
+    """packet v1 -> v2: PV-side voltage became a measured field of its own."""
+    _add_column_if_missing(conn, "telemetry_raw", "v_pv_mv",
+                            "v_pv_mv INTEGER NOT NULL DEFAULT 0")
+
+
+def _migration_2_add_source(conn: sqlite3.Connection) -> None:
+    """
+    Provenance. Existing rows default to 'synthetic', which is accurate as
+    well as conservative: every row written before this migration came from
+    the replay generator, because no node had yet logged to a database.
+    """
+    _add_column_if_missing(conn, "telemetry_raw", "source",
+                            "source TEXT NOT NULL DEFAULT 'synthetic'")
+
+
+MIGRATIONS = (
+    (1, _migration_1_add_v_pv_mv),
+    (2, _migration_2_add_source),
+)
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
+    # PRAGMA statements cannot take bound parameters, hence the f-string. The
+    # value is an int from MIGRATIONS, never user input.
+    conn.execute(f"PRAGMA user_version = {int(version)}")
 
 
 def get_connection(db_path: str = "backend/power_barter.db") -> sqlite3.Connection:
@@ -103,7 +206,37 @@ def get_connection(db_path: str = "backend/power_barter.db") -> sqlite3.Connecti
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    conn.executescript(SCHEMA)
+    """
+    Bring any database - brand new, current, or older - up to SCHEMA_VERSION.
+
+    Three cases, handled explicitly:
+
+      Fresh (no telemetry_raw): create from TABLES, which already reflects the
+      latest shape, and stamp the version directly. No migrations run, because
+      there is nothing to migrate from.
+
+      Versioned and current: nothing happens beyond the idempotent index pass.
+
+      Older, or unversioned (user_version = 0, which is what every database
+      created before this function existed reports): apply each migration whose
+      target exceeds the recorded version, in order, stamping after each. The
+      per-migration column guards make this safe even for a database that is
+      already up to date in shape but has never been stamped.
+
+    Remains idempotent - calling it twice in a row is a no-op the second time,
+    which test_db.py has asserted since before migrations existed.
+    """
+    if _table_exists(conn, "telemetry_raw"):
+        version = schema_version(conn)
+        for target, migrate in MIGRATIONS:
+            if version < target:
+                migrate(conn)
+                _set_schema_version(conn, target)
+    else:
+        conn.executescript(TABLES)
+        _set_schema_version(conn, SCHEMA_VERSION)
+
+    conn.executescript(INDEXES)
     conn.commit()
 
 
@@ -124,7 +257,8 @@ def upsert_node(conn: sqlite3.Connection, node_id: int, received_at_utc: str,
 
 def insert_telemetry(conn: sqlite3.Connection, packet: Telemetry,
                       interval: Optional[IntervalEnergy],
-                      received_at_utc: str) -> dict:
+                      received_at_utc: str,
+                      source: str = SOURCE_SYNTHETIC) -> dict:
     """
     Writes one decoded packet plus (if available) the energy actually
     delivered since the previous packet from that node. `interval` is None
@@ -132,7 +266,18 @@ def insert_telemetry(conn: sqlite3.Connection, packet: Telemetry,
     reset/reboot - see gateway.packet.PacketDecoder.observe - so the five
     interval_* columns are nullable and simply left NULL in those rows
     rather than storing a fabricated zero.
+
+    `source` records provenance (see SOURCE_REAL / SOURCE_SYNTHETIC above).
+    It is validated here in Python rather than by a SQL CHECK constraint
+    because SQLite cannot add a CHECK via ALTER TABLE - a migrated database
+    could therefore never carry a constraint a fresh one had, and the two
+    paths would enforce different rules. Validating in the one function every
+    write goes through keeps them identical.
     """
+    if source not in VALID_SOURCES:
+        raise ValueError(
+            f"unknown telemetry source {source!r}; expected one of {VALID_SOURCES}"
+        )
     counter_reset = interval is None
     row = {
         "node_id": packet.node_id,
@@ -161,6 +306,7 @@ def insert_telemetry(conn: sqlite3.Connection, packet: Telemetry,
         "batt_discharge_wh": None if interval is None else interval.batt_discharge_wh,
         "load_wh": None if interval is None else interval.load_wh,
         "packets_missed": None if interval is None else interval.packets_missed,
+        "source": source,
     }
     cols = ", ".join(row.keys())
     placeholders = ", ".join("?" for _ in row)

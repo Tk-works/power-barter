@@ -68,7 +68,15 @@ async def ingest_frame(request: Request):
     """
     body = await request.body()
     try:
-        row = await request.app.state.ingest.ingest_frame(body)
+        # Anything arriving over this endpoint came from outside the process,
+        # i.e. a gateway relaying a real node - so it is tagged SOURCE_REAL.
+        # The replay loop bypasses HTTP entirely and tags itself synthetic.
+        #
+        # NOTE (F1/F2): this endpoint is currently unauthenticated, so the
+        # "real" claim is only as trustworthy as network access to this host.
+        # Authenticating the gateway is a prerequisite before this data is
+        # presented to users as measured fact.
+        row = await request.app.state.ingest.ingest_frame(body, source=db.SOURCE_REAL)
     except PacketError as exc:
         raise HTTPException(422, f"malformed frame: {exc}")
     return {"accepted": True, "telemetry": row}
@@ -77,8 +85,14 @@ async def ingest_frame(request: Request):
 @router.get("/health")
 def health(request: Request):
     state = request.app.state
+    with state.db_lock:
+        version = db.schema_version(state.conn)
     return {
         "status": "ok",
         "decoder_stats": state.ingest.stats(),
         "replay_active": state.replay_task is not None and not state.replay_task.done(),
+        # Exposed so "which schema is this database on" is answerable without
+        # shell access to the file - it is the first question when a
+        # migration is suspected of not having run.
+        "schema_version": version,
     }
