@@ -308,12 +308,12 @@ committed as one block, as F0/F1 were) at tk's request, to see the full
 development process — each sub-stage gets its own design discussion, code,
 test explanation, and mutation-testing pass before the next starts.
 
-### Progress (2026-09-17, in progress — F2.1–F2.2 done, F2.3–F2.4 remaining)
+### Progress (2026-09-17, in progress — F2.1–F2.3 done, F2.4 remaining)
 
-**Test count: 148 → 169** (21 added so far: 6 in F2.1, 15 in F2.2. 0 existing
-tests broken by the new scoping code — the 4 `test_api.py` failures hit along
-the way were pre-existing tests whose assumptions changed, not a defect in
-the new code; see below.)
+**Test count: 148 → 178** (30 added so far: 6 in F2.1, 15 in F2.2, 9 in F2.3.
+0 existing tests broken by the new scoping code — the 4 `test_api.py` failures
+hit along the way were pre-existing tests whose assumptions changed, not a
+defect in the new code; see below.)
 
 **F2.1 — Scoping helpers (`backend/app/auth/scoping.py`).**
 
@@ -385,8 +385,76 @@ mode than F2.1's mutation testing: F2.1 proved the helper's own logic is
 correct; this proves the endpoint actually calls the helper rather than
 merely being able to.
 
-**Remaining for F2:** F2.3 (WebSocket per-subscriber filtering for
-`/ws/live`) and F2.4 (audit logging for manager cross-household reads).
+**F2.3 — WebSocket per-subscriber filtering (`backend/app/api/ws.py`).**
+
+`/ws/live` was the last wide-open read path: after F2.2 a member could no
+longer fetch another household's data from `/telemetry/latest`, but could
+still open the socket and watch it stream past. It is now authenticated at
+the handshake (an ordinary HTTP GET upgrade, so the session cookie arrives
+like any other request — no separate WebSocket credential needed) and
+filtered per subscriber. 9 tests in `test_ws_scoping.py`.
+
+**Design decision: the ownership lookup is inverted.** The obvious
+implementation asks, per subscriber, "which nodes may this user read?" —
+one database query per subscriber per frame. Each broadcast carries exactly
+one `node_id`, so this instead asks "which household owns *this* node?"
+once, then tests each subscriber with a pure in-memory comparison against
+data already in their session. One query per frame regardless of how many
+clients are connected. Caching the node→household map was considered and
+rejected on the same asymmetry argument as F0's synthetic-by-default
+provenance rule: a cache missing a newly-bound node is an annoyance, but a
+cache still holding a *removed* node keeps streaming data to someone no
+longer entitled to it — and unbinding a node is exactly what happens when a
+household leaves the community, the highest-stakes moment for that decision.
+
+**Design decision (tk's call): sessions are re-checked on a timer, not once
+at connect.** F1 made revocation immediate and server-side; a socket
+authenticated only at handshake would have quietly exempted itself, so a
+logged-out user's dashboard would keep streaming. Three options were
+weighed — accept and document the gap, re-check every frame (which
+reintroduces exactly the per-subscriber query the inverted lookup removes),
+or re-check on a bounded timer. The third was chosen: `SESSION_RECHECK_
+SECONDS = 30`, costing one query per connection per 30s rather than per
+frame. The report claim is therefore precise rather than absolute: *a
+revoked session stops receiving live data within 30 seconds.*
+
+**Consequence recorded rather than discovered later:** `resolve_session()`
+touches `last_seen_utc`, so an open socket keeps its session non-idle for as
+long as it stays open. Defensible — an actively streaming dashboard is a
+form of activity — and bounded by the absolute session lifetime, which F1
+separately enforces and `test_accounts.py` proves activity cannot extend.
+
+**Unsafe states made unrepresentable:** `ConnectionManager`'s two
+collaborators are required constructor arguments with no defaults. A manager
+that cannot look up node ownership has no safe default — filtering nothing
+broadcasts every household's data to everyone, filtering everything silently
+breaks every dashboard — so a wiring mistake is now a `TypeError` at startup
+instead of a privacy leak at runtime.
+
+**Deadlock hazard checked, not assumed:** the ownership and session
+resolvers both acquire `db_lock`, and both are reached from
+`IngestService`'s `on_reading` hook. That is safe only because
+`ingest_frame()` releases its lock *before* calling `on_reading` —
+`threading.Lock` is not reentrant, so moving the broadcast inside that block
+would deadlock on the first frame. Commented at both call sites.
+
+**Verification — mutation testing, with the blast radius predicted in
+advance.** Two mutations, each prediction stated before running and both
+confirmed exactly:
+
+| Mutation | Predicted failures | Observed |
+|---|---|---|
+| `_may_read()` returns `True` unconditionally | 3: other-household filtering, two-simultaneous-subscribers, unowned-node | 3, exactly those |
+| Periodic re-validation block removed | 2: revalidated-after-interval, revoked-session-dropped — and *not* the before-interval test, which a never-revalidating mutation satisfies trivially | 2, exactly those |
+
+The second row is the informative one: `test_session_is_not_revalidated_
+before_the_interval` exists to catch an implementation that re-checks on
+every frame (silently reintroducing the per-subscriber query cost), so it
+*should* survive a mutation that never re-checks at all. That is correct
+scope, not a gap.
+
+**Remaining for F2:** F2.4 (audit logging for manager cross-household
+reads).
 
 ---
 
