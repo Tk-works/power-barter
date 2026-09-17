@@ -43,10 +43,6 @@ def nodes_readable_by(user: dict, conn: sqlite3.Connection) -> list[int]:
         return [row["node_id"] for row in rows]
 
     # Unknown role - deny everything
-    #if role == db.ROLE_MEMBER:
-        # MUTATION: removed household filter - members can see all nodes
-        #rows = conn.execute("SELECT node_id FROM nodes").fetchall()
-        #return [row["node_id"] for row in rows]
     return []
 
 
@@ -68,15 +64,14 @@ def can_read_node_data(user: dict, node_id: int, conn: sqlite3.Connection) -> bo
         # 404 "doesn't exist"). If the endpoint needs to know, it can check
         # the nodes table separately.
         return True
-        #pass
-    if role == db.ROLE_MEMBER:
-        # MUTATION: removed household_id check - members can read any node
-        row = conn.execute(
-            "SELECT 1 FROM household_nodes WHERE node_id = ?",
-            (node_id,),
-        ).fetchone()
-        return row is not None  # Just check if the node exists, not if they own it
 
+    if role == db.ROLE_MEMBER:
+        # Members can read a node only if their household owns it
+        row = conn.execute(
+            "SELECT 1 FROM household_nodes WHERE household_id = ? AND node_id = ?",
+            (household_id, node_id),
+        ).fetchone()
+        return row is not None
 
     # Unknown role - deny
     return False
