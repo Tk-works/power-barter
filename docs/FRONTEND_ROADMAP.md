@@ -279,7 +279,7 @@ any caller. That is F2's entire job.
 
 ---
 
-## Stage F2 — Roles and server-side scoping 🔴
+## Stage F2 — Roles and server-side scoping 🟡
 
 **Objective:** role model, permission checks, and row-level filtering on every
 telemetry read.
@@ -300,6 +300,93 @@ detailed data write an audit-log entry. These assertions are the evidence that
 RBAC is enforced, and belong in the report.
 
 **Phase:** MVP.
+
+**Sub-stages:** F2.1 scoping helpers · F2.2 HTTP endpoint scoping · F2.3
+WebSocket per-subscriber filtering · F2.4 audit logging for manager
+cross-household reads. Broken down at this granularity (rather than built and
+committed as one block, as F0/F1 were) at tk's request, to see the full
+development process — each sub-stage gets its own design discussion, code,
+test explanation, and mutation-testing pass before the next starts.
+
+### Progress (2026-09-17, in progress — F2.1–F2.2 done, F2.3–F2.4 remaining)
+
+**Test count: 148 → 169** (21 added so far: 6 in F2.1, 15 in F2.2. 0 existing
+tests broken by the new scoping code — the 4 `test_api.py` failures hit along
+the way were pre-existing tests whose assumptions changed, not a defect in
+the new code; see below.)
+
+**F2.1 — Scoping helpers (`backend/app/auth/scoping.py`).**
+
+| Function | Purpose |
+|---|---|
+| `nodes_readable_by(user, conn)` | All node_ids a user may read — member: own household only; manager: all |
+| `can_read_node_data(user, node_id, conn)` | Gate function; the boolean an endpoint uses to decide 403 vs 200 |
+
+6 tests in `test_scoping.py`, testing the functions in isolation (no HTTP
+layer). Mutation tested: removing the household filter from the member
+branch of `nodes_readable_by()` broke exactly
+`test_member_sees_only_their_nodes`; removing the manager's unconditional
+`True` from `can_read_node_data()` broke exactly
+`test_manager_can_read_any_node`. Both mutations caught by the test named for
+that property, nothing else affected.
+
+**F2.2 — HTTP endpoint scoping (`backend/app/api/telemetry.py`).**
+
+`/nodes`, `/telemetry/latest`, `/telemetry/history`, `/telemetry/daily` all
+gained `Depends(current_user)` and now call the F2.1 helpers. `/nodes` was
+added to this subtask beyond the original breakdown —
+`FRONTEND_ARCHITECTURE.md` §11's gap table already listed it as needing
+household scoping, and it was missed when F2 was first broken into
+subtasks; caught before implementation, not after.
+
+**Design decision: authorization runs before the existence check, not
+after.** `/telemetry/history` already distinguished "no such node" (404)
+from "node exists, no data in this range" (empty 200) before F2. Adding
+authorization on top, the order matters: checking existence first would let
+an authenticated member distinguish "this node exists" (404) from "this
+node exists and isn't mine" (403) by probing `node_id` values — leaking
+which nodes exist in the community to an unrelated member, an enumeration
+side-channel in the same family as F1's username-enumeration defence.
+`can_read_node_data()` already returns `False` for a member's own
+non-existent node_id, so authorization-first composes correctly with the
+existing 404 logic rather than needing a special case — proved by
+`test_history_own_node_never_transmitted_returns_404_not_403`, which checks
+a node genuinely bound to the caller's own household that has never
+transmitted: authorization passes, and the existing 404 logic still fires
+correctly underneath it.
+
+**Departure from an existing convention, recorded rather than silently
+resolved:** `api/auth.py`'s session-revoke endpoint deliberately returns 404
+instead of 403 for an ownership mismatch ("confirming that an id exists but
+belongs to someone else is itself information"). F2.2 uses 403 here — the
+opposite choice. Justified by what is actually secret in each case: a
+session_id is a high-entropy opaque token where existence itself is
+sensitive; a `node_id` is a small sequential integer already treated as
+non-secret elsewhere in the design (this document's own F2 acceptance
+criteria, above, name "403 or an empty result" as the expected response).
+Recorded as a considered inconsistency between two similar-looking
+endpoints, not an oversight.
+
+**Regression found and fixed: `backend/tests/test_api.py` predates F1/F2.**
+Four of its tests called `/nodes` and `/telemetry/history` without
+authenticating, which was a valid contract before F2.2 and is not
+afterward. Not a defect in the new code — the old tests were testing a
+contract that no longer exists, the same category of situation as F1's
+session-expiry test being wrong rather than the code it tested. Fixed by
+authenticating that file's fixture as a manager (unrestricted reads), since
+that file tests the ingest → API data pipeline, not household scoping,
+which now has its own dedicated `backend/tests/test_telemetry_scoping.py`.
+
+**Verification — mutation testing.** Removing the `can_read_node_data()`
+check from `/telemetry/history` (leaving `scoping.py` itself untouched)
+broke exactly `test_history_member_cannot_read_other_household_node` — 1 of
+15 tests in the file, the other 14 unaffected. This is a different failure
+mode than F2.1's mutation testing: F2.1 proved the helper's own logic is
+correct; this proves the endpoint actually calls the helper rather than
+merely being able to.
+
+**Remaining for F2:** F2.3 (WebSocket per-subscriber filtering for
+`/ws/live`) and F2.4 (audit logging for manager cross-household reads).
 
 ---
 
