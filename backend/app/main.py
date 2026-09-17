@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.app.api import auth, simulation, telemetry
+from backend.app.api import audit, auth, simulation, telemetry
 from backend.app.api.ws import WS_POLICY_VIOLATION, ConnectionManager
 from backend.app.auth.deps import ws_user
 from backend.app.auth.service import SESSION_COOKIE
@@ -120,6 +120,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(telemetry.router)
 app.include_router(simulation.router)
+app.include_router(audit.router)
 
 
 @app.websocket("/ws/live")

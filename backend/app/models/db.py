@@ -73,7 +73,7 @@ VALID_SOURCES = (SOURCE_REAL, SOURCE_SYNTHETIC)
 # SQLite's own PRAGMA user_version is used rather than a migrations table:
 # it is a single integer stored in the database header, needs no table of its
 # own, and cannot drift out of sync with the schema it describes.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # --- Roles -----------------------------------------------------------------
 # A manager is also a member - they have a household like anyone else - so
@@ -213,6 +213,33 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 );
 """
 
+# F2.4: the accountability half of "the manager gets routine access, because
+# UI-level restriction is theatre on hardware they own"
+# (FRONTEND_ARCHITECTURE.md 6.1). Only reads that single out one household
+# are recorded here - /telemetry/history and /telemetry/daily with a
+# node_id. /telemetry/latest and /ws/live are inherently community-wide for
+# a manager (that is the whole point of an operations view), so logging them
+# per-request or per-frame would either be meaningless ("manager viewed
+# everyone, again") or, for the WebSocket, thousands of rows an hour. The
+# honest limitation this creates - a manager who wants to observe without a
+# targeted-query trail can just watch the live feed - is recorded in
+# FRONTEND_ROADMAP.md rather than left implicit.
+AUDIT_TABLES = """
+CREATE TABLE IF NOT EXISTS manager_reads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    manager_user_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    node_id INTEGER NOT NULL,
+    -- Nullable: a node can be bound to no household (administratively
+    -- unbound, or removed). A manager reading such a node is still worth
+    -- recording - NULL states honestly that it belongs to nobody, rather
+    -- than the row being silently skipped.
+    target_household_id INTEGER,
+    at_utc TEXT NOT NULL,
+    FOREIGN KEY (manager_user_id) REFERENCES users(user_id)
+);
+"""
+
 # Applied on every init_db(), fresh or migrated, so a database that predates an
 # index still acquires it. All are IF NOT EXISTS, so this is cheap and safe.
 INDEXES = """
@@ -228,11 +255,17 @@ CREATE INDEX IF NOT EXISTS idx_household_nodes_household
     ON household_nodes(household_id);
 CREATE INDEX IF NOT EXISTS idx_login_attempts_username_time
     ON login_attempts(username, attempted_at_utc);
+-- Indexed on the target, not the manager: F11's query is "who read MY
+-- data" (filter by target_household_id), which is the access pattern that
+-- has to stay fast as this table grows - not "what has manager X done",
+-- which is a smaller, less time-sensitive audience.
+CREATE INDEX IF NOT EXISTS idx_manager_reads_target
+    ON manager_reads(target_household_id);
 """
 
 # Backwards-compatible alias: SCHEMA was the public name before versioning
 # existed, and is kept so any external caller or notebook still works.
-SCHEMA = TABLES + AUTH_TABLES + INDEXES
+SCHEMA = TABLES + AUTH_TABLES + AUDIT_TABLES + INDEXES
 
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
@@ -288,10 +321,17 @@ def _migration_3_add_identity_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(AUTH_TABLES)
 
 
+def _migration_4_add_audit_tables(conn: sqlite3.Connection) -> None:
+    """F2.4: manager_reads. Same reasoning as migration 3 - run the same
+    script the fresh-create path uses, not a hand-copied duplicate."""
+    conn.executescript(AUDIT_TABLES)
+
+
 MIGRATIONS = (
     (1, _migration_1_add_v_pv_mv),
     (2, _migration_2_add_source),
     (3, _migration_3_add_identity_tables),
+    (4, _migration_4_add_audit_tables),
 )
 
 
@@ -348,6 +388,7 @@ def init_db(conn: sqlite3.Connection) -> None:
     else:
         conn.executescript(TABLES)
         conn.executescript(AUTH_TABLES)
+        conn.executescript(AUDIT_TABLES)
         _set_schema_version(conn, SCHEMA_VERSION)
 
     conn.executescript(INDEXES)

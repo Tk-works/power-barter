@@ -58,6 +58,7 @@ import uuid
 import httpx
 
 from backend.app.auth import password as pw
+from backend.app.models import db
 from backend.app.models.accounts import LOGIN_MAX_FAILURES, LOGIN_WINDOW
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
@@ -101,7 +102,12 @@ def phase_a(client: httpx.Client, health_wait: float) -> None:
     body1 = r1.json() if r1.status_code == 200 else {}
     check("A", "GET /health returns 200", r1.status_code == 200,
           f"status={r1.status_code}")
-    check("A", "schema_version == 3", body1.get("schema_version") == 3,
+    # Compared against db.SCHEMA_VERSION rather than a hardcoded number -
+    # this line broke once already (F2.4 bumped 3 -> 4) precisely because it
+    # was hardcoded, and the fix is to stop that being possible again rather
+    # than to fix the number a second time.
+    check("A", f"schema_version == db.SCHEMA_VERSION ({db.SCHEMA_VERSION})",
+          body1.get("schema_version") == db.SCHEMA_VERSION,
           f"schema_version={body1.get('schema_version')}")
 
     time.sleep(health_wait)

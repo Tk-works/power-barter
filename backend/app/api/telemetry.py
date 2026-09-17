@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from backend.app.auth import scoping
 from backend.app.auth.deps import current_user
-from backend.app.models import db
+from backend.app.models import accounts, audit, db
 from backend.app.models.schemas import DailyEnergy, IngestResult, NodeSummary, TelemetryPoint
 from gateway.packet import PacketError
 
@@ -59,6 +59,23 @@ def get_history(request: Request, node_id: int, since: Optional[str] = None, lim
         # special-case it.
         if not scoping.can_read_node_data(user, node_id, state.conn):
             raise HTTPException(403, "not authorized to read this node")
+
+        # Audit only a manager reading OUTSIDE their own household - that is
+        # the surveillance-shaped action (FRONTEND_ARCHITECTURE.md 6.1 /
+        # AUDIT_TABLES in models/db.py). Logged before the read itself, not
+        # only on a non-empty result: the manager directed a targeted query
+        # at this specific household regardless of what came back, and
+        # get_daily below has no "empty vs 404" distinction to key off
+        # anyway - keeping the audit point identical in both endpoints is
+        # simpler than making it depend on the read's outcome.
+        # No try/except around this call - see audit.record_read()'s
+        # docstring for why a failed audit write must fail the request.
+        if user["role"] == db.ROLE_MANAGER:
+            target_household_id = accounts.household_for_node(state.conn, node_id)
+            if target_household_id != user["household_id"]:
+                audit.record_read(state.conn, user["user_id"], audit.ACTION_HISTORY,
+                                   node_id, target_household_id)
+
         rows = db.history(state.conn, node_id, since_utc=since, limit=limit)
         if not rows:
             # Distinguish "node exists, no data in range" from "no such node" -
@@ -77,6 +94,15 @@ def get_daily(request: Request, node_id: int, user: dict = Depends(current_user)
     with state.db_lock:
         if not scoping.can_read_node_data(user, node_id, state.conn):
             raise HTTPException(403, "not authorized to read this node")
+
+        # See the matching comment in get_history() above - same audit rule,
+        # same reasoning, kept identical between the two endpoints.
+        if user["role"] == db.ROLE_MANAGER:
+            target_household_id = accounts.household_for_node(state.conn, node_id)
+            if target_household_id != user["household_id"]:
+                audit.record_read(state.conn, user["user_id"], audit.ACTION_DAILY,
+                                   node_id, target_household_id)
+
         return db.daily_energy_totals(state.conn, node_id)
 
 
