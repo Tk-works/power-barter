@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, WebSocket
 
 from backend.app.auth.service import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE, csrf_ok
 from backend.app.models import accounts
@@ -25,15 +25,45 @@ from backend.app.models.db import ROLE_MANAGER
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+def _user_from_token(token: Optional[str], state) -> Optional[dict]:
+    """
+    The one place a session token becomes a user.
+
+    Shared by the HTTP and WebSocket entry points below so both enforce
+    exactly the same rules - revoked, expired, idle, disabled. Duplicating
+    this check for WebSockets would mean two places to update when a rule
+    changes, and the one that gets forgotten is a security hole rather than
+    a bug.
+    """
+    if not token:
+        return None
+    with state.db_lock:
+        return accounts.resolve_session(state.conn, token)
+
+
 def current_user_optional(request: Request) -> Optional[dict]:
     """Resolve the session if there is a valid one, else None. Used by routes
     that behave differently when signed in but do not require it."""
-    token = request.cookies.get(SESSION_COOKIE)
-    if not token:
-        return None
-    state = request.app.state
-    with state.db_lock:
-        return accounts.resolve_session(state.conn, token)
+    return _user_from_token(request.cookies.get(SESSION_COOKIE), request.app.state)
+
+
+def ws_user(websocket: WebSocket) -> Optional[dict]:
+    """
+    Resolve the session behind a WebSocket handshake, or None (F2.3).
+
+    Separate from current_user_optional() because a WebSocket is not a
+    Request: it cannot carry an HTTPException, and its rejection path is a
+    close frame rather than a status code. A WebSocket does happen to expose
+    .cookies and .app, so the Request version would work here by
+    duck-typing - but relying on two Starlette classes coincidentally having
+    compatible shapes is the kind of coupling that breaks silently on a
+    library upgrade, so the dependence is made explicit instead.
+
+    The handshake is an ordinary HTTP GET upgrade, so the session cookie is
+    sent exactly as it is for any other request. No separate WebSocket
+    credential is needed or wanted.
+    """
+    return _user_from_token(websocket.cookies.get(SESSION_COOKIE), websocket.app.state)
 
 
 def current_user(request: Request) -> dict:

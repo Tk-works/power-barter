@@ -24,11 +24,13 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api import auth, simulation, telemetry
-from backend.app.api.ws import ConnectionManager
+from backend.app.api.ws import WS_POLICY_VIOLATION, ConnectionManager
+from backend.app.auth.deps import ws_user
+from backend.app.auth.service import SESSION_COOKIE
 from backend.app.config import Settings
 from backend.app.ingest.replay import ReplaySource
 from backend.app.ingest.service import IngestService
-from backend.app.models import db
+from backend.app.models import accounts, db
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +54,25 @@ async def lifespan(app: FastAPI):
     # IngestService.__init__ for the full description of the defect this
     # fixes.
     app.state.db_lock = threading.Lock()
-    app.state.ws_manager = ConnectionManager()
+
+    # Both of these acquire db_lock, and both are called from
+    # ConnectionManager.broadcast(), which IngestService invokes via
+    # on_reading. That is safe *only* because ingest_frame() releases its
+    # lock before calling on_reading - threading.Lock is not reentrant, so
+    # moving the broadcast inside that `with` block would deadlock on the
+    # first frame. See ingest/service.py.
+    def household_for_node(node_id: int):
+        with app.state.db_lock:
+            return accounts.household_for_node(app.state.conn, node_id)
+
+    def resolve_session(token: str):
+        with app.state.db_lock:
+            return accounts.resolve_session(app.state.conn, token)
+
+    app.state.ws_manager = ConnectionManager(
+        household_for_node=household_for_node,
+        resolve_session=resolve_session,
+    )
     app.state.ingest = IngestService(
         app.state.conn,
         on_reading=app.state.ws_manager.broadcast,
@@ -104,8 +124,20 @@ app.include_router(simulation.router)
 
 @app.websocket("/ws/live")
 async def ws_live(websocket: WebSocket):
+    # Authenticated at the handshake, which is an ordinary HTTP GET upgrade
+    # and therefore carries the session cookie like any other request (F2.3).
+    user = ws_user(websocket)
+    if user is None:
+        # Closing *before* accept() makes Starlette reject the handshake
+        # outright. Accepting first and then closing would look to a client
+        # like a connection that worked and then died, which is
+        # indistinguishable from a crash; this way "you are not signed in" is
+        # unambiguous.
+        await websocket.close(code=WS_POLICY_VIOLATION)
+        return
+
     manager = websocket.app.state.ws_manager
-    await manager.connect(websocket)
+    await manager.connect(websocket, user, websocket.cookies[SESSION_COOKIE])
     try:
         while True:
             # The dashboard doesn't send anything on this socket; receive()
