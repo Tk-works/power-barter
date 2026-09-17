@@ -279,7 +279,7 @@ any caller. That is F2's entire job.
 
 ---
 
-## Stage F2 — Roles and server-side scoping 🟡
+## Stage F2 — Roles and server-side scoping ✅
 
 **Objective:** role model, permission checks, and row-level filtering on every
 telemetry read.
@@ -308,12 +308,13 @@ committed as one block, as F0/F1 were) at tk's request, to see the full
 development process — each sub-stage gets its own design discussion, code,
 test explanation, and mutation-testing pass before the next starts.
 
-### Progress (2026-09-17, in progress — F2.1–F2.3 done, F2.4 remaining)
+### Result (2026-09-17) ✅
 
-**Test count: 148 → 178** (30 added so far: 6 in F2.1, 15 in F2.2, 9 in F2.3.
-0 existing tests broken by the new scoping code — the 4 `test_api.py` failures
-hit along the way were pre-existing tests whose assumptions changed, not a
-defect in the new code; see below.)
+**Test count: 148 → 169** (41 added across the sub-stages: 6 in F2.1, 15 in
+F2.2, 9 in F2.3, 11 in F2.4. 0 existing tests broken by the new scoping code
+itself — the 4 `test_api.py` failures hit along the way were pre-existing
+tests whose assumptions changed, not a defect in the new code; see below.)
+Schema version 3 → 4.
 
 **F2.1 — Scoping helpers (`backend/app/auth/scoping.py`).**
 
@@ -453,8 +454,81 @@ every frame (silently reintroducing the per-subscriber query cost), so it
 *should* survive a mutation that never re-checks at all. That is correct
 scope, not a gap.
 
-**Remaining for F2:** F2.4 (audit logging for manager cross-household
-reads).
+**F2.4 — Audit logging (`backend/app/models/audit.py`, `backend/app/api/audit.py`).**
+
+The accountability half of the access model `FRONTEND_ARCHITECTURE.md` §6.1
+committed to: the manager gets routine access because restricting it at the
+UI level is unenforceable on hardware they own, so the honest control is
+making that access visible rather than pretending to gate it. Migration 4
+adds `manager_reads` (schema v3 → v4). New endpoint `GET /audit/reads`,
+manager-only — the first route in the project to use `require_role`, which
+F1 defined and left unused specifically for this moment, and the first test
+able to exercise F2's own acceptance criterion *"a member cannot reach
+manager-only endpoints"*, unsatisfiable before this endpoint existed.
+
+**Scope decision: only reads that single out one household are logged.**
+`/telemetry/history` and `/telemetry/daily` with a `node_id` are the
+surveillance-shaped action — a manager deliberately asking "show me *their*
+data." `/telemetry/latest` and `/ws/live` are inherently community-wide for
+a manager (that is the entire point of an operations view), so logging
+those was rejected: per-request entries would say nothing beyond "manager
+viewed everyone, again," and the WebSocket would mean thousands of rows an
+hour for the length of a connection.
+
+**The honest limitation this creates, stated rather than hidden:** the log
+proves no *targeted historical query* went unlogged. It does not prove no
+observation occurred — a manager can watch the live feed indefinitely and
+leave no targeted-query trail. Same shape of caveat as `/ingest/frame`'s
+`source='real'` tag being only as trustworthy as network access to the
+host: a bounded, precisely-stated claim rather than an overclaimed one.
+
+**Scope decision: completed reads, not denied attempts.** A member's
+blocked 403 is not logged here — that is an intrusion-detection question,
+and F1's `login_attempts` already exists for that shape of concern. Kept as
+two tables answering two different questions rather than one table
+answering both badly.
+
+**Fail-closed, and proved as a real code path, not just a described
+intention.** No `try/except` around the `record_read()` call — if the
+audit write fails, the request fails rather than serving data that was
+never logged. Verified with `monkeypatch`: `record_read` replaced with a
+function that raises, and the exception is shown to propagate all the way
+out of `get_history()` uncaught (`pytest.raises`, not a status-code
+assertion — `TestClient` re-raises unhandled exceptions rather than
+converting them to 500, since that conversion is an ASGI server's job).
+
+**Mutation testing, with a real instruction-precision lesson worth
+recording.** The first attempt at "remove the audit call and see what
+breaks" over-commented a hand-edited block and accidentally deleted the
+data-fetch line alongside it (`rows = db.history(...)`), producing
+`NameError` on six tests instead of the intended four scoping failures. Not
+a code defect - a mutation-instruction ambiguity, caught immediately
+because the failure mode (`NameError`, not an assertion) didn't match what
+a missing-audit-call mutation should produce. Re-run with the mutation
+applied precisely:
+
+| Mutation | Predicted | Observed |
+|---|---|---|
+| Manager's own household no longer excluded from logging | 1: `test_manager_reading_their_own_household_is_not_logged` | 1, exactly that |
+| Audit call removed from `get_history()` entirely | 4: the cross-household read, the unbound-node read, the audit-log-content test (which generates its row via this same endpoint), and — as a side effect — the fail-closed test (`DID NOT RAISE`, since the patched function is never called) | 4, exactly those |
+
+Both predictions held once the mutation matched what was actually intended.
+The corrected run is the one worth citing; the miscount is worth keeping in
+the report as an example of verifying the verification itself, in the same
+spirit as `verify_f1_manual.py` catching bugs in its own accounting during
+F1.
+
+**Knock-on fix:** `backend/scripts/verify_f1_manual.py`'s Phase A asserted
+`schema_version == 3`, hardcoded. Bumping to v4 broke it the same way a
+hardcoded assumption always eventually breaks; fixed to compare against
+`db.SCHEMA_VERSION` instead of a literal, so the next migration cannot
+repeat this specific failure.
+
+**F2 acceptance criteria, all now satisfied:** a member reading another
+household's `node_id` gets 403, never data (F2.2); a member cannot reach
+manager-only endpoints (F2.4, first testable once `/audit/reads` existed); a
+WebSocket subscriber receives only its own nodes' frames (F2.3); manager
+reads of another household's detailed data write an audit-log entry (F2.4).
 
 ---
 
