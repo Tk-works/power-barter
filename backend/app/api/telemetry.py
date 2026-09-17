@@ -12,8 +12,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from backend.app.auth import scoping
+from backend.app.auth.deps import current_user
 from backend.app.models import db
 from backend.app.models.schemas import DailyEnergy, IngestResult, NodeSummary, TelemetryPoint
 from gateway.packet import PacketError
@@ -22,38 +24,59 @@ router = APIRouter()
 
 
 @router.get("/nodes", response_model=list[NodeSummary])
-def get_nodes(request: Request):
+def get_nodes(request: Request, user: dict = Depends(current_user)):
     state = request.app.state
     with state.db_lock:
-        return db.list_nodes(state.conn)
+        rows = db.list_nodes(state.conn)
+        readable = set(scoping.nodes_readable_by(user, state.conn))
+    return [row for row in rows if row["node_id"] in readable]
 
 
 @router.get("/telemetry/latest", response_model=list[TelemetryPoint])
-def get_latest(request: Request):
+def get_latest(request: Request, user: dict = Depends(current_user)):
     state = request.app.state
     with state.db_lock:
-        return db.latest_per_node(state.conn)
+        rows = db.latest_per_node(state.conn)
+        readable = set(scoping.nodes_readable_by(user, state.conn))
+    return [row for row in rows if row["node_id"] in readable]
 
 
 @router.get("/telemetry/history", response_model=list[TelemetryPoint])
-def get_history(request: Request, node_id: int, since: Optional[str] = None, limit: int = 500):
+def get_history(request: Request, node_id: int, since: Optional[str] = None, limit: int = 500,
+                 user: dict = Depends(current_user)):
     state = request.app.state
     with state.db_lock:
+        # Authorization runs before the query and before the existence check
+        # below. An unauthorized caller must not be able to trigger a read of
+        # data they cannot see (defense in depth), and checking this first -
+        # rather than after a "not found" falls through - prevents node_id
+        # enumeration: if authorization ran second, a member could tell "this
+        # node exists" (404) from "this node exists and isn't mine" (403) by
+        # probing node_ids, which leaks community topology to an
+        # authenticated-but-unrelated member. can_read_node_data() already
+        # returns False for a member's own non-existent node_id, so this
+        # composes correctly with the 404 check below rather than needing to
+        # special-case it.
+        if not scoping.can_read_node_data(user, node_id, state.conn):
+            raise HTTPException(403, "not authorized to read this node")
         rows = db.history(state.conn, node_id, since_utc=since, limit=limit)
-    if not rows:
-        # Distinguish "node exists, no data in range" from "no such node" -
-        # the dashboard treats these differently (empty chart vs. an error).
-        with state.db_lock:
+        if not rows:
+            # Distinguish "node exists, no data in range" from "no such node" -
+            # the dashboard treats these differently (empty chart vs. an
+            # error). Only reached once authorization has already passed, so
+            # this 404 cannot itself be used to probe node existence.
             known = {n["node_id"] for n in db.list_nodes(state.conn)}
-        if node_id not in known:
-            raise HTTPException(404, f"unknown node_id {node_id}")
+            if node_id not in known:
+                raise HTTPException(404, f"unknown node_id {node_id}")
     return rows
 
 
 @router.get("/telemetry/daily", response_model=list[DailyEnergy])
-def get_daily(request: Request, node_id: int):
+def get_daily(request: Request, node_id: int, user: dict = Depends(current_user)):
     state = request.app.state
     with state.db_lock:
+        if not scoping.can_read_node_data(user, node_id, state.conn):
+            raise HTTPException(403, "not authorized to read this node")
         return db.daily_energy_totals(state.conn, node_id)
 
 

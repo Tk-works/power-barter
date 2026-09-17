@@ -4,7 +4,11 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.auth.password import hash_password
+from backend.app.models import accounts, db
 from backend.tests.conftest import make_frame
+
+PASSWORD = "correct-horse-battery-staple"
 
 
 @pytest.fixture
@@ -16,12 +20,26 @@ def client(tmp_path, monkeypatch):
     connection that created it). backend.app.main is reloaded so its
     lifespan closure picks up these env vars rather than ones cached from
     an earlier test's import.
+
+    Logged in as a manager (F2.2): /nodes, /telemetry/latest and
+    /telemetry/history now require authentication, since those are exactly
+    the endpoints F2.2 scoped. This file tests the ingest -> API pipeline
+    (does a posted frame show up correctly), not household scoping - that
+    has its own dedicated backend/tests/test_telemetry_scoping.py - so a
+    manager account (unrestricted reads) keeps these tests about what they
+    were always about, rather than needing every ingested test node bound to
+    a specific household it was never testing in the first place.
     """
     monkeypatch.setenv("POWERBARTER_REPLAY", "0")
     monkeypatch.setenv("POWERBARTER_DB", str(tmp_path / "test.db"))
     from backend.app import main as main_module
     importlib.reload(main_module)
     with TestClient(main_module.app) as c:
+        household_id = accounts.create_household(main_module.app.state.conn, "Management")
+        accounts.create_user(main_module.app.state.conn, "manager", hash_password(PASSWORD),
+                              household_id, role=db.ROLE_MANAGER)
+        r = c.post("/auth/login", json={"username": "manager", "password": PASSWORD})
+        assert r.status_code == 200, f"test fixture login failed: {r.status_code} {r.text}"
         yield c
 
 
