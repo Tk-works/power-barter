@@ -480,15 +480,29 @@ presented to users as measured fact.
 Replay state is held in memory and does not survive a restart. A gateway
 restart clears every node's stored sequence number, after which a
 previously captured frame would be accepted as a node's apparent first
-frame. The firmware persists its sequence counter across reboots
-specifically to avoid sequence reuse; the gateway's corresponding state is
-not yet persisted, and doing so is straightforward future work.
+frame. This was observed directly during hardware bring-up: a replay
+demonstration run against a gateway that had not been restarted rejected a
+frame that a freshly started gateway accepted, the difference being
+entirely in the retained window. The firmware persists its sequence counter
+across reboots specifically to avoid sequence reuse; the gateway's
+corresponding state is not yet persisted, and doing so is straightforward
+future work.
+% CROSS-REF NEEDED: point the sentence above at the Stage 9.2 section once
+% it is written (firmware seq persistence, reserve-ahead batching). Note
+% for whoever writes it: at the time this Stage 8b section was drafted the
+% firmware did NOT yet persist its counter - the claim was aspirational and
+% was only made true by Stage 9.2. Worth a sentence in Stage 9.2 saying so.
 
 Keystream uniqueness depends on the sequence number never repeating under a
-given key. The firmware's persistent counter maintains this across normal
-reboots, but reflashing a node without rotating its keys would restart the
-counter and reuse keystream. Key rotation on reflash is therefore an
-operational requirement, not merely good hygiene.
+given key. The firmware's counter is held in non-volatile storage and
+survives both power loss and ordinary reflashing --- the latter confirmed
+over repeated upload cycles during bring-up, across which the counter
+continued to advance rather than restarting. It does not survive a full
+flash erase, which would return the node to an empty counter while leaving
+its compile-time keys unchanged, reusing keystream from the first frame
+onward. Key rotation is therefore an operational requirement whenever a
+node's storage is erased, rather than on every reflash as a cruder reading
+would suggest.
 
 The authentication tag is truncated to four bytes, bounding per-attempt
 forgery probability at approximately $2^{-32}$ rather than the full
@@ -507,3 +521,10 @@ gateway-to-node traffic. Finally, every result reported in this section was
 obtained in software against fixtures; the hardware-in-the-loop
 demonstration is the subject of the following stage, and no claim about
 behaviour over a real radio link is made here.
+% STATUS, 2026-09-20: the hardware-in-the-loop stage has since been
+% completed - the secured link works over real RF, and the accept /
+% replay-reject / tamper-reject / no-window-poisoning sequence has been
+% demonstrated on captured over-the-air frames. Raw capture:
+% docs/report/evidence/stage9_5_secured_link_bench.log. The paragraph above
+% stays as written, because it correctly scopes THIS section's claims; add
+% a forward reference to the Stage 9 section once that section exists.

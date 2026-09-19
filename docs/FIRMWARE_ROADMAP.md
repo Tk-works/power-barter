@@ -7,13 +7,33 @@ dependencies → files touched → implementation → build/flash/test
 instructions → expected results → **wait for confirmation before the next
 stage**. Nothing here is written until its stage is actually reached.
 
-**Last updated:** 2026-09-19.
+**Last updated:** 2026-09-20 (Stage 9 complete).
 
 **Status key:** ✅ Done · 🟡 In progress · 🔴 Not started
 
 ---
 
-## ▶ Hardware access resumed (2026-09-19)
+## ▶ Current position (2026-09-20): Stage 9 complete, Stage 10 next
+
+The secured LoRa link works end to end over real RF — see Stage 9.5 below
+and `docs/report/evidence/stage9_5_secured_link_bench.log`. **Next stage is
+10** (MeasurementProvider + MockProvider), which begins the path to real
+INA219 sensing.
+
+Two things to settle before or during Stage 10, both from the 9.5 bench
+session:
+
+- **DIO0 interrupt defect, unresolved.** The relay receives correctly on the
+  `node_rx_poll` build; the interrupt-driven path does not work. Decide
+  interrupt-versus-polling before spending more time on the wiring — see
+  Stage 9.5. Note `PIN_LORA_DIO0` must be a legal GPIO: GPIO 3 was tried
+  during debugging and is a boot-strapping pin, listed as unusable in
+  `config.h`'s own header.
+- **`node_id` collision between simulated and real data** — a Stage 10
+  blocker, since that is where real measurements start mattering. See
+  Stage 9.5.
+
+### ▶ Hardware access resumed (2026-09-19) — superseded by the above, kept for the trail
 
 Full component set collected (INA219s, LoRa modules, MPPT, battery, buck
 regulators). Stage 8b was completed the evening before, hardware-free,
@@ -62,14 +82,26 @@ YD-ESP32-S3 / ESP32-S3-WROOM-1-N16R8, not a genuine Seeed XIAO ESP32S3 —
 and Serial monitoring share one cable via the board's CH343P bridge chip
 ("COM" port). Committed as `553673b`.
 
-## Stage 3 — SX1278 SPI bring-up 🟡 IN PROGRESS
+## Stage 3 — SX1278 SPI bring-up ✅
 
 Raw SPI register read (`RegVersion` @ 0x42, expect `0x12`) — proves the
 electrical link before any radio library is trusted. Code written
 (`include/config.h`, `include/comms/lora_link.h`, `src/comms/lora_link.cpp`,
-`src/main.cpp`). **Waiting on tk:** physical wiring per the pin map (SCK=12,
-MISO=13, MOSI=11, NSS=10, RESET=4, DIO0=14), decoupling caps in place, then
-flash + confirm `RegVersion=0x12`.
+`src/main.cpp`).
+
+**Result:** passed on two boards — raw capture in
+`docs/report/evidence/stage3_spi_bringup.log`, including the failure case
+(`RegVersion` reading `0x00`) that isolated a wiring fault before any radio
+library was involved. `comms/lora_link.cpp` is deliberately retained as a
+standalone raw-SPI diagnostic (see `comms/radio.h`), and that decision paid
+off again at Stage 9.5, where a second register-level diagnostic
+(`node_rx_poll`) was what separated a DIO0 interrupt fault from an RF fault.
+
+*Status marker corrected 2026-09-20: this had read "IN PROGRESS, waiting on
+tk" long after Stages 5, 6, 8 and 9 — all of which structurally require SPI
+to work — had completed. Recorded rather than silently flipped, because a
+stale status marker on a finished stage is exactly the kind of drift this
+document exists to prevent.*
 
 ---
 
