@@ -1,0 +1,509 @@
+% =============================================================================
+% Secured Telemetry Ingestion and Replay Protection (Stages 8 and 8b)
+% Power Barter: LoRa-Based Distributed PV Monitoring and Power Barter
+% Management System for Community Microgrids
+%
+% Written as \section so it can drop into an implementation chapter. To
+% promote it to a chapter of its own, demote each heading one level
+% (\section -> \chapter, \subsection -> \section, ...).
+%
+% Requires references.bib and an IEEE bibliography style. New bibliography
+% entries needed by this section are listed in the accompanying note; those
+% marked VERIFY must be checked against the primary record before
+% submission.
+%
+% Figure placeholders are marked FIGURE NEEDED with a description of what to
+% draw. Precedent: docs/report/evidence/f1_manual_verification_flow.drawio.
+% =============================================================================
+
+\section{Secured Telemetry Ingestion and Replay Protection}
+\label{sec:secured-telemetry}
+
+\subsection{Objective and scope}
+\label{sec:sec-objective}
+
+The stages described here establish a security boundary around telemetry
+frames entering the gateway. Before a received frame reaches the packet
+decoder and the energy-accounting logic that consumes it, three conditions
+must hold: the frame must be structurally well-formed, it must be
+cryptographically authentic, and it must not repeat or precede a sequence
+number already accepted from that node. Frames failing any of these are
+rejected without being decoded.
+
+The work divides across two stages that are worth distinguishing, because
+they were built at different times and prove different things. Stage~8
+implemented the construction on the firmware side --- AES-128-CTR
+encryption and AES-CMAC authentication as three dependency-free C++ modules
+compiled into the host test environment, verified against the published
+standard vectors and committed at 76 passing host checks. Stage~8b, the
+subject of most of what follows, implemented the gateway's half in Python:
+an independent verification path, per-node key management, replay
+protection, and integration into the ingestion service that both real and
+synthetic traffic already flowed through. Stage~8b was completed entirely
+without hardware, deliberately, for reasons set out in
+Section~\ref{sec:sec-hardware-independence}.
+
+What this does not establish should be stated at the outset rather than
+left to be inferred. This is not a security assessment of the Power Barter
+system as a whole. It secures one channel --- node-to-gateway telemetry ---
+against forgery, modification and replay, under an explicitly limited
+threat model and with the specific limitations enumerated in
+Section~\ref{sec:sec-limitations}. Several of those limitations are
+material, including an ingestion endpoint that remains unauthenticated at
+the HTTP layer and replay state that does not survive a gateway restart.
+
+\subsection{Why telemetry integrity matters in this system}
+\label{sec:sec-why}
+
+The argument for securing this channel is specific to what the telemetry is
+used for, not a generic appeal to good practice. Each node reports its
+identity, a sequence number, bus and PV voltage, three currents, four
+cumulative energy counters, state of charge and temperature. The allocation
+mechanism of Chapter~\ref{ch:mechanisms} consumes exactly these quantities:
+surplus and deficit are classified from the reported power terms, and the
+pooled allocation rule divides available surplus in proportion to each
+household's share of total community deficit.
+
+That construction makes the consequence of forged telemetry concrete. A
+node able to overstate its deficit would claim a larger share of the
+community pool, and a node able to understate its surplus would contribute
+less to it. Because settlement in this design is non-monetary and recorded
+as points against a household's ledger, a sustained misreport would
+accumulate as a durable claim on future allocation rather than as a
+one-time theft. The integrity of the allocation therefore rests directly on
+the integrity of the measurements feeding it, which is what makes this a
+requirement of the mechanism rather than an optional hardening exercise.
+
+The peer-to-peer energy literature treats this as a structural feature
+rather than an implementation detail. Tushar et al.\ separate the virtual
+and physical layers of peer-to-peer electricity systems and identify trust
+and transaction integrity among the challenges specific to the virtual
+layer~\cite{tushar2020}. Chen and Zhao likewise position information and
+communication technology alongside distributed generation and storage as
+constituent parts of an energy-sharing system rather than as supporting
+infrastructure~\cite{chen2022}, and Chatel et al.\ place real-time energy
+management and metering among the coordination concerns an energy community
+must resolve~\cite{chatel2026}. The security layer described here belongs
+to that virtual layer. It does not determine the allocation; it determines
+whether the inputs to the allocation can be trusted.
+
+\subsection{Threat model and placement of the boundary}
+\label{sec:sec-threat}
+
+The threat model is that of an adversary with radio access to the
+deployment area: able to receive, record, modify and transmit LoRa frames,
+but without physical access to a node's flash memory and therefore without
+the pre-shared key material. Three capabilities follow from that position
+and are the ones defended against --- fabricating telemetry for a node,
+altering a frame in flight, and retransmitting a frame captured earlier.
+
+The boundary is placed between transport reception and application-level
+decoding. This placement is deliberate and has an architectural
+consequence: the cryptographic layer operates on byte buffers and has no
+knowledge of what the fields mean, while the packet codec retains sole
+responsibility for interpreting plaintext and knows nothing of
+cryptography. The two are separate modules with no shared types, which is
+what allows each to be tested independently and what allowed the
+cryptographic layer to be fully verified before any radio existed.
+
+\subsection{Frame construction}
+\label{sec:sec-frame}
+
+A secured (version~3) frame is 44~bytes: an 8-byte header, a 32-byte
+encrypted payload, and a 4-byte authentication tag. The header carries the
+version byte, flags, a 16-bit \texttt{node\_id} and a 32-bit sequence
+number; the payload carries uptime, the voltage and current measurements,
+the four energy counters, state of charge and temperature. A v3 frame is
+structurally a v2 plaintext frame with bytes 8 through 39 encrypted in
+place, the version byte set to~3, and the tag appended. No re-layout was
+required, and the plaintext codec was left untouched by the change.
+
+The header is deliberately left in clear. The gateway must determine which
+node sent a frame before it can select that node's key, and it cannot
+decrypt in order to find out without already knowing which key to use. A
+dedicated function reads \texttt{node\_id} directly from header offset~2
+for this purpose. The consequence, stated plainly, is that node identity
+and sequence number are visible to a passive observer; only the
+measurements themselves are confidential.
+
+Encryption uses AES-128 in counter mode, the standard confidentiality mode
+specified in NIST SP 800-38A~\cite{nist80038a}. The counter block is
+constructed per transmission from a block marker, a direction byte, the
+\texttt{node\_id} and sequence number copied directly from the header, and
+a block index. Because \texttt{node\_id} and \texttt{seq} occupy
+contiguous, identically-ordered bytes in both the header and the counter
+block, they are copied across without endianness conversion --- a
+consequence of how the header was laid out, noted explicitly in both
+implementations so that it is not mistaken for a coincidence. The payload
+is exactly two AES blocks, so no partial block arises and no padding scheme
+is needed.
+
+One implementation detail invites misreading and is therefore stated
+directly. The Python gateway obtains the raw AES block operation through
+its cryptographic library's ECB mode. This is not ECB encryption of
+telemetry. The block cipher is applied only to counter blocks in order to
+generate keystream, which is then combined with the payload by exclusive-or
+--- the standard construction of counter mode from a block primitive. ECB's
+known weakness, that identical plaintext blocks map to identical ciphertext
+blocks, cannot arise because the inputs are counter blocks that are unique
+by construction across node, sequence number and block index. The firmware
+side does not use a mode wrapper at all; it calls its own single-block
+encryption function directly.
+
+Authentication uses AES-CMAC, specified in NIST SP
+800-38B~\cite{nist80038b}, computed over the header concatenated with the
+ciphertext --- that is, encrypt-then-MAC. CMAC was chosen over plain
+CBC-MAC because CBC-MAC is secure only for fixed-length messages, and it is
+the same primitive LoRaWAN builds its message integrity code on, which also
+made standard published test vectors available. The 16-byte CMAC output is
+truncated to 4~bytes on the wire. This is an explicit airtime trade-off,
+not a complete CMAC tag: it bounds an attacker's per-attempt forgery
+probability at approximately $2^{-32}$ rather than $2^{-128}$. At a
+transmission interval of minutes and with a gateway that logs rejections,
+sustained forgery attempts against that bound would be conspicuous, but the
+reduced margin is real and is recorded here rather than presented as
+equivalent to an untruncated tag.
+
+% FIGURE NEEDED: v3 frame layout. A horizontal byte-range bar, 0-7 header
+% (labelled version / flags / node_id / seq, annotated "clear -- needed for
+% key selection"), 8-39 payload (annotated "AES-128-CTR"), 40-43 tag
+% (annotated "truncated AES-CMAC over bytes 0-39"). Draw in draw.io to
+% match the style of f1_manual_verification_flow.drawio.
+
+\subsection{Independent reimplementation as a verification strategy}
+\label{sec:sec-independence}
+
+The most consequential decision in Stage~8b was not to port the firmware's
+AES and CMAC implementations into Python, and it is worth setting out the
+reasoning because the obvious choice is the wrong one.
+
+The gateway needs an implementation of the same construction the firmware
+produces. Translating the existing C++ line by line would guarantee
+agreement between the two, and that guarantee is precisely the problem. If
+the hand-written C++ contains a defect --- a transposed substitution-box
+entry, an off-by-one in the key schedule --- a faithful translation
+reproduces it. The two implementations then agree perfectly, every
+cross-check passes, and both are wrong together. A test of an
+implementation against a translation of itself establishes that the
+translation was accurate, not that either is correct.
+
+The gateway therefore uses an established, widely-audited cryptographic
+library, so that agreement between the two sides is evidence of
+correctness rather than evidence of common ancestry. This also suits the
+respective constraints of each side. The firmware's own justification for a
+dependency-free implementation was that it compiles and is tested on the
+host with the same source that runs on the microcontroller, avoiding a
+second implementation diverging from the tested one; that argument does not
+transfer to the gateway, which runs on a general-purpose machine where a
+standard library is available and where Python provides no AES in its
+standard library at all.
+
+The mechanism that makes this cross-check concrete is a committed binary
+fixture. The firmware test suite, invoked with an
+\texttt{--emit-fixture} flag, seals a reference telemetry record under
+known test keys and writes the resulting 44~bytes to
+\texttt{gateway/tests/fixtures/secured\_frame\_v3.bin}. The Python
+implementation is tested against that file: it must verify the tag, decrypt
+the payload, restore the version byte, and produce a plaintext frame from
+which the existing packet decoder recovers every field of the original
+record. This is the same discipline the plaintext codec already used, where
+a committed frame from the C++ encoder keeps the two packet
+implementations honest; without such a fixture each side could be
+internally consistent and mutually incompatible.
+
+Section~\ref{sec:sec-verification} reports a mutation experiment that
+demonstrates this is not a theoretical concern: a defect introduced into
+the counter-block construction was invisible to the round-trip test and
+caught only by the fixture.
+
+\subsection{Ordering: authentication before acceptance}
+\label{sec:sec-ordering}
+
+The gateway processes a secured frame in a fixed order: length check, key
+availability, node identification, tag verification, decryption, sequence
+extraction, replay check, and only then decoding. Two orderings within that
+sequence carry security weight and were chosen deliberately.
+
+The first is that the tag is verified before the payload is decrypted.
+This follows the encrypt-then-MAC composition the frame construction uses,
+and is the conventional ordering for it. The claim made here is
+deliberately narrow: what the implementation guarantees is that no
+decrypted content is accepted, decoded or acted upon before the frame it
+came from has been authenticated. It would overstate the case to say that
+performing the decryption arithmetic itself on unverified ciphertext is
+inherently dangerous in counter mode; the substantive property is that
+unauthenticated material never reaches the application.
+
+The second ordering is more specific to this design and is the one the
+integration testing was built around. The replay check --- and, critically,
+the update to replay state that a successful check performs --- occurs only
+after tag verification has succeeded. The sequence number is carried in the
+clear, so it is readable, and therefore attacker-controllable, before
+authentication. Were replay state updated from an unverified frame, an
+adversary could transmit a single forged frame bearing a maximal sequence
+number and permanently advance that node's window, causing every subsequent
+legitimate frame from that node to be rejected as stale. This is a
+denial-of-service requiring no key material whatsoever. The ordering
+prevents it, and Section~\ref{sec:sec-verification} reports the experiment
+that demonstrates the prevention is real rather than intended.
+
+% FIGURE NEEDED: gateway rejection pipeline. Vertical flow from "received
+% frame" through length / keys configured / node known / CMAC verify /
+% decrypt / seq extract / replay check / packet decode, with each check
+% branching left to a "reject" terminal. Annotate the CMAC-to-replay edge
+% with "replay state is only reachable past this point".
+
+\subsection{Replay protection}
+\label{sec:sec-replay}
+
+Authentication alone does not address replay. A frame captured intact and
+retransmitted carries a valid tag, because nothing about it has been
+altered. Freshness is a separate property requiring separate state.
+
+The gateway maintains, per node, the highest sequence number so far
+accepted from that node. A frame is accepted if it is the first seen from
+that node or if its sequence number is strictly greater than the stored
+value, in which case the stored value advances; otherwise it is rejected
+and the stored value is left unchanged. State is per node, so activity on
+one node cannot affect the acceptance of frames from another. The scheme
+costs one integer per known node and requires nothing additional of the
+cryptographic construction, since the tag already authenticates the
+sequence number and a replayed frame therefore cannot have its sequence
+number adjusted to slip past the check.
+
+Two properties of this design deserve explicit statement because they are
+easy to assume otherwise. First, the check is strictly-greater-than, not
+exactly-plus-one: a gap in sequence numbers is accepted, because packet
+loss is expected on a LoRa link and is separately measured as a result of
+this project, and a scheme that rejected gaps would discard every frame
+following a lost one. Second, and as a direct consequence of the same
+simplicity, there is no window for out-of-order arrival. A frame that
+arrives after a higher-numbered one is rejected even if legitimate. This is
+acceptable for the present single-hop, low-rate deployment, in which
+reordering is not expected, but it is a real restriction and would need
+revisiting for any topology where it is.
+
+The interface deliberately exposes a single operation that both checks and
+updates, rather than separate check and update calls. Splitting them would
+permit a caller to check a frame correctly and then neglect to update, or
+to update on a frame never checked --- and the second of those is precisely
+the failure the ordering of Section~\ref{sec:sec-ordering} exists to
+prevent. Making the two inseparable removes the opportunity to sequence
+them wrongly.
+
+\subsection{Key management}
+\label{sec:sec-keys}
+
+Each node holds two independent 16-byte keys, one for encryption and one
+for authentication, mirroring the key separation LoRaWAN maintains between
+its network and application session keys. Reusing a single key for both
+purposes is a failure that no round-trip test would detect, since
+everything continues to function, so the separation is checked explicitly
+at load time rather than assumed.
+
+The firmware holds one key pair, its own, compiled in from a header that is
+excluded from version control; a committed template documents the expected
+layout using obvious placeholder values and a compile-time flag that fails
+the build while the placeholders remain. The gateway's requirement differs
+because it communicates with every node in the community and therefore
+needs a lookup rather than a constant. It loads a mapping from
+\texttt{node\_id} to key pair from a JSON file, likewise excluded from
+version control and likewise accompanied by a committed template. Loading
+rejects a missing file, malformed contents, a key of the wrong length, a
+key left at its placeholder value, and a pair whose two keys are equal ---
+each with a distinct diagnostic naming the problem.
+
+The provisioning model is a stated limitation rather than a design claim.
+These are compile-time pre-shared keys with no rotation and no secure
+provisioning; a deployed system would provision per-device keys at
+manufacture, optionally held in a secure element so that key material never
+resides in readable flash. Naming this as future work is a more defensible
+position than implying the prototype's arrangement is production-grade.
+
+\subsection{Integration at the ingestion boundary}
+\label{sec:sec-integration}
+
+The unsealing step was placed inside the ingestion service rather than in
+the HTTP endpoint. The service was already the single point through which
+both a real gateway feed and the synthetic replay generator passed, and
+placing the security step there preserves that property: the endpoint
+requires no knowledge of cryptography, and a frame rejected for a bad tag
+or a stale sequence number surfaces to it as the same error type a
+malformed frame always did, handled by the error path it already had. The
+endpoint required no modification.
+
+Dispatch to the secured path is decided by the frame's own version byte.
+An earlier draft of this design dispatched on length, since a v2 frame is
+fixed at 40~bytes and a v3 frame at 44, making the two conditions
+equivalent in the present protocol. That equivalence is an incidental
+property of the current wire format rather than the protocol's own means of
+identifying itself, and dispatching on it would have made correctness
+depend on a coincidence that no specification guarantees. Dispatching on
+the version field, which exists precisely to carry this information, is
+correct independently of what frame sizes may later exist. The length is
+still checked, but as a property of a frame already identified as
+version~3, which also yields a more precise diagnostic when a v3-labelled
+frame is the wrong size.
+
+A missing or invalid key configuration fails at request time rather than at
+startup. The reasoning is that the availability of the entire backend ---
+the dashboard, the synthetic replay path, the authentication and scoping
+layers --- should not be coupled to whether production key material happens
+to be configured, which during development it frequently is not. The
+backend therefore starts, logs the configuration failure explicitly, and
+leaves the key store unpopulated. Synthetic and plaintext traffic continue
+unaffected; a secured frame arriving with no keys configured is rejected
+with a diagnostic naming the cause. The invariant this preserves, and the
+one that matters, is that absent key configuration causes secured traffic
+to be \emph{refused}, never to be processed as though it were trusted.
+There is no permissive fallback and no default key.
+
+\subsection{Verification}
+\label{sec:sec-verification}
+
+Verification proceeded on three levels: cross-implementation agreement
+against the firmware fixture, negative testing of every rejection path, and
+end-to-end testing at the ingestion boundary. Twenty-five tests were added
+across Stage~8b, eighteen covering the cryptographic layer and replay
+window in isolation and seven covering integration, joining the 76 host
+checks already committed on the firmware side at Stage~8. The full project
+suite stood at 214 passing tests on completion.
+
+Table~\ref{tab:sec-verification} maps each property claimed to the
+verification that establishes it, distinguishing properties that differ in
+kind: confidentiality follows from the counter-mode construction,
+integrity and authenticity from the CMAC, freshness from the sequence
+window, interoperability from the firmware fixture, and correct composition
+of all of them from the integration tests.
+
+\begin{table}[htbp]
+\centering
+\caption{Stage 8/8b properties and the verification establishing each.}
+\label{tab:sec-verification}
+\begin{tabular}{p{0.32\linewidth}p{0.58\linewidth}}
+\hline
+\textbf{Property} & \textbf{Verification} \\
+\hline
+Block cipher correctness & FIPS-197 known-answer vector (firmware) \\
+CMAC correctness & All four RFC 4493 vectors including the empty-message case, which is the only one exercising the padding branch (firmware) \\
+Cross-implementation agreement & Firmware-produced fixture opened by the independent Python implementation; all sixteen decoded fields asserted \\
+Confidentiality & Payload bytes shown to differ from plaintext after sealing; header preserved except the version byte \\
+Keystream uniqueness & Frames differing only in sequence number produce different ciphertext \\
+Integrity and authenticity & All 44 single-byte tamper positions rejected; wrong authentication key rejected \\
+Downgrade resistance & Bare v2 frame rejected outright \\
+Malformed input & Frames of 43 and 45 bytes rejected \\
+Freshness & Equal and lower sequence numbers rejected; gaps accepted \\
+Per-node isolation & Independent replay state asserted across two nodes \\
+State integrity under rejection & A rejected frame leaves replay state unchanged \\
+Ordering (authentication before replay update) & Forged high-sequence frame with an invalid tag rejected, after which a legitimate frame at an ordinary sequence number is still accepted at the ingestion boundary \\
+Unknown node handling & Frame from an unconfigured node rejected with no decoder, database row or replay entry created \\
+Fail-closed key handling & Secured frame rejected when no key store is configured \\
+Backward compatibility & Plaintext and synthetic traffic unaffected \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsubsection{Mutation testing}
+
+Passing tests establish that the implementation satisfies the tests, not
+that the tests would detect a defect. Each security-relevant property was
+therefore verified by mutation: the property's implementation was
+deliberately broken in a working copy, the suite re-run, and the resulting
+failures compared against a prediction stated in advance. Predicting the
+blast radius beforehand makes the exercise falsifiable --- a prediction that
+misses indicates the tests do not isolate what they are believed to
+isolate. Four mutations were run, summarised in
+Table~\ref{tab:sec-mutation}; in each case the observed failures matched
+the prediction exactly.
+
+\begin{table}[htbp]
+\centering
+\caption{Mutation experiments and outcomes.}
+\label{tab:sec-mutation}
+\begin{tabular}{p{0.34\linewidth}p{0.56\linewidth}}
+\hline
+\textbf{Mutation} & \textbf{Predicted and observed outcome} \\
+\hline
+Counter-block index byte fixed at zero, so both payload blocks share a keystream & The fixture test alone fails. The round-trip test survives: sealing and opening share the defective construction and cancel it out, agreeing with each other while disagreeing with the firmware \\
+Tag comparison truncated to three of four bytes & Exactly one of the 44 tamper positions --- the final tag byte --- is wrongly accepted. No other test moves, since every other frame under test matches on the first three bytes regardless \\
+Replay state updated even when a frame is rejected & The test constructed for this property fails; the tests asserting only a single call's return value survive, being insensitive to subsequent state \\
+Replay check moved before tag verification & The integration test fails, with the legitimate follow-up frame rejected as out-of-order after a forged frame whose tag never verified had advanced the window \\
+\hline
+\end{tabular}
+\end{table}
+
+The third mutation produced a finding about the test suite rather than the
+implementation, and it is recorded because it is the more instructive
+result. The test written to assert that a rejected frame leaves replay
+state unchanged originally used the sequence 100, then a rejected 50, then
+101. That test passes whether or not the implementation is correct: 101
+exceeds both the true stored value of 100 and the corrupted value of 50, so
+the outcome is identical either way. It was detected by checking, before
+running the mutation, whether the chosen values could discriminate between
+the correct and incorrect behaviours, and corrected to interpose a third
+frame at 51 --- greater than the corrupted value but not the true one ---
+which does discriminate. Only then did the mutation produce a failure. A
+test that cannot fail for the reason it exists is worse than an absent
+one, because it reports confidence it has not earned.
+
+\subsection{Deliberate hardware independence}
+\label{sec:sec-hardware-independence}
+
+Stage~8b was completed before the radios were connected, which was a
+scheduling decision with a methodological justification. Had the
+cryptographic layer, key management, replay protection and gateway
+integration been brought up simultaneously with the radio link, a failure
+to receive a valid frame would have admitted a large number of
+explanations: radio configuration, antenna or power problems, framing,
+encryption, authentication, key mismatch, replay rejection or ingestion
+logic. Isolating the software-verifiable portion against deterministic
+fixtures reduces the hardware-in-the-loop stage to a narrower question ---
+whether the radio transports a frame that both sides already agree on --- and
+means any failure observed there has a substantially smaller space of
+causes. The practical effect was that bench time, which is the scarcer
+resource, was not spent debugging software that could have been settled
+without it.
+
+\subsection{Limitations}
+\label{sec:sec-limitations}
+
+The following limitations are material and are stated rather than implied
+away.
+
+The ingestion endpoint is not itself authenticated. Any party with network
+access to the host can submit frames, and although a forged \emph{secured}
+frame will fail tag verification, the endpoint's acceptance of frames
+tagged as real measurements is only as trustworthy as network access to the
+host. Authenticating the gateway feed is a prerequisite before this data is
+presented to users as measured fact.
+
+Replay state is held in memory and does not survive a restart. A gateway
+restart clears every node's stored sequence number, after which a
+previously captured frame would be accepted as a node's apparent first
+frame. The firmware persists its sequence counter across reboots
+specifically to avoid sequence reuse; the gateway's corresponding state is
+not yet persisted, and doing so is straightforward future work.
+
+Keystream uniqueness depends on the sequence number never repeating under a
+given key. The firmware's persistent counter maintains this across normal
+reboots, but reflashing a node without rotating its keys would restart the
+counter and reuse keystream. Key rotation on reflash is therefore an
+operational requirement, not merely good hygiene.
+
+The authentication tag is truncated to four bytes, bounding per-attempt
+forgery probability at approximately $2^{-32}$ rather than the full
+$2^{-128}$, as discussed in Section~\ref{sec:sec-frame}.
+
+Node identity and sequence numbers travel in clear text. Traffic analysis
+can therefore establish which nodes are transmitting and at what rate, even
+though the measurements themselves are confidential.
+
+Replay protection admits no out-of-order arrival, as described in
+Section~\ref{sec:sec-replay}. Key provisioning is compile-time and
+pre-shared, without rotation or secure provisioning, as described in
+Section~\ref{sec:sec-keys}. The downlink direction is reserved in the
+counter-block construction but not implemented, so nothing here secures
+gateway-to-node traffic. Finally, every result reported in this section was
+obtained in software against fixtures; the hardware-in-the-loop
+demonstration is the subject of the following stage, and no claim about
+behaviour over a real radio link is made here.
