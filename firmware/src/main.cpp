@@ -23,6 +23,8 @@
 #include "comms/radio.h"
 #include "config.h"
 #include "powerbarter_packet.h"
+#include "storage/seq_store.h"
+#include "storage/seq_store_nvs.h"
 
 #if !defined(NODE_ROLE_TX) && !defined(NODE_ROLE_RX)
 #error "Define NODE_ROLE_TX or NODE_ROLE_RX - build via the node_tx or node_rx PlatformIO environment, not seeed_xiao_esp32s3 directly."
@@ -63,21 +65,29 @@ static void print_common_banner(const char *stage_title) {
 }
 
 #if defined(NODE_ROLE_TX)
-// --- TX role: unchanged from Stage 5 -------------------------------------
+// --- TX role: Stage 5 send path, Stage 9.2 adds persisted seq ------------
 
 static const uint32_t TX_INTERVAL_MS = 10000;  // fast bring-up cadence, not the eventual deployment interval
 static const uint16_t TEST_NODE_ID = 1;
 
 static uint32_t last_tx_ms = 0;
-static uint32_t seq_counter = 0;  // plain in-RAM counter - NVS persistence is a Stage 8 requirement, not this one
+
+// NVS-backed (Stage 9.2) - see storage/seq_store.h for why a plain in-RAM
+// counter is not safe here: seq feeds the AES-CTR nonce in
+// crypto/secure_frame.cpp, so a value that doesn't survive reboot is a
+// confidentiality bug, not just an availability inconvenience.
+static storage::SeqStore seq_store;
 
 // Placeholder values only - MeasurementProvider (Stage 10) replaces this.
-static powerbarter::Telemetry build_test_packet() {
+// `seq` is passed in rather than self-incremented: it must come from
+// seq_store_next(), whose return value the caller has to check before
+// deciding whether to transmit at all (see loop()).
+static powerbarter::Telemetry build_test_packet(uint32_t seq) {
     powerbarter::Telemetry t;
     t.version        = powerbarter::PACKET_VERSION;
     t.flags          = powerbarter::FLAG_TIME_UNSYNCED;
     t.node_id        = TEST_NODE_ID;
-    t.seq            = seq_counter++;
+    t.seq            = seq;
     t.uptime_s       = millis() / 1000;
     t.v_bus_mv       = 12800;
     t.v_pv_mv        = 17500;
@@ -106,6 +116,18 @@ void setup() {
     } else {
         Serial.println("Radio init OK. Transmitting every 10s.");
     }
+
+    if (!storage::seq_store_init(&seq_store, storage::nvs::load, storage::nvs::store)) {
+        // Not fatal to setup() - loop() below re-attempts the reservation
+        // commit on every cycle and simply skips transmission until it
+        // succeeds, the same "log it, keep retrying, never transmit
+        // unsafely" pattern radio failures already use just above.
+        Serial.println("seq store init FAILED - will not transmit until this recovers "
+                        "(a seq value not safely committed to flash must never be used "
+                        "as a CTR nonce - see storage/seq_store.h).");
+    } else {
+        Serial.println("seq store OK.");
+    }
     Serial.println();
 
     last_tx_ms = millis();
@@ -117,30 +139,36 @@ void loop() {
     if (now - last_tx_ms >= TX_INTERVAL_MS) {
         last_tx_ms = now;
 
-        powerbarter::Telemetry t = build_test_packet();
-        uint8_t buf[powerbarter::PACKET_SIZE];
-        powerbarter::encode(t, buf);
-
-        uint32_t tx_start_us = micros();
-        radio::Status status = radio::send(buf, sizeof(buf));
-        uint32_t tx_elapsed_us = micros() - tx_start_us;
-
-        uint32_t heap_now = ESP.getFreeHeap();
-
-        if (status == radio::Status::Ok) {
-            Serial.printf("[seq=%4u] TX OK   airtime=%lu ms   heap=%u (%+d from boot)  reset=%s\n",
-                          (unsigned)t.seq,
-                          (unsigned long)(tx_elapsed_us / 1000),
-                          (unsigned)heap_now,
-                          (int)((int32_t)heap_now - (int32_t)heap_at_boot),
-                          reset_reason_text(esp_reset_reason()));
+        uint32_t seq;
+        if (!storage::seq_store_next(&seq_store, &seq)) {
+            Serial.println("[seq store] FAILED to reserve next seq - skipping this "
+                           "transmission rather than risk reusing a CTR nonce.");
         } else {
-            Serial.printf("[seq=%4u] TX FAILED  RadioLib error %d   heap=%u (%+d from boot)  reset=%s\n",
-                          (unsigned)t.seq,
-                          radio::last_error(),
-                          (unsigned)heap_now,
-                          (int)((int32_t)heap_now - (int32_t)heap_at_boot),
-                          reset_reason_text(esp_reset_reason()));
+            powerbarter::Telemetry t = build_test_packet(seq);
+            uint8_t buf[powerbarter::PACKET_SIZE];
+            powerbarter::encode(t, buf);
+
+            uint32_t tx_start_us = micros();
+            radio::Status status = radio::send(buf, sizeof(buf));
+            uint32_t tx_elapsed_us = micros() - tx_start_us;
+
+            uint32_t heap_now = ESP.getFreeHeap();
+
+            if (status == radio::Status::Ok) {
+                Serial.printf("[seq=%4u] TX OK   airtime=%lu ms   heap=%u (%+d from boot)  reset=%s\n",
+                              (unsigned)t.seq,
+                              (unsigned long)(tx_elapsed_us / 1000),
+                              (unsigned)heap_now,
+                              (int)((int32_t)heap_now - (int32_t)heap_at_boot),
+                              reset_reason_text(esp_reset_reason()));
+            } else {
+                Serial.printf("[seq=%4u] TX FAILED  RadioLib error %d   heap=%u (%+d from boot)  reset=%s\n",
+                              (unsigned)t.seq,
+                              radio::last_error(),
+                              (unsigned)heap_now,
+                              (int)((int32_t)heap_now - (int32_t)heap_at_boot),
+                              reset_reason_text(esp_reset_reason()));
+            }
         }
     }
 
