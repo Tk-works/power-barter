@@ -37,3 +37,9 @@ cryptography     # AES-128 (ECB, as the CTR block primitive) + CMAC for
                  # docstring for why the independence matters: a port would
                  # inherit any bug already in the C++ and the fixture check
                  # would still pass with both sides confidently wrong.
+
+# Firmware stage 9 (serial-to-HTTP bridge)
+pyserial         # Reads framed hex lines from the RX relay node's USB
+                 # serial port (gateway/bridge.py). Imported lazily inside
+                 # the function that needs it, so the test suite runs
+                 # without it and without any hardware attached.
