@@ -28,3 +28,12 @@ argon2-cffi      # Argon2id password hashing - OWASP's first recommendation,
                  # PBKDF2-HMAC-SHA256 (stdlib) is implemented as a tested
                  # fallback, so the backend still runs without this - just
                  # with a weaker default for new hashes.
+
+# Firmware stage 8b (gateway-side crypto mirror)
+cryptography     # AES-128 (ECB, as the CTR block primitive) + CMAC for
+                 # gateway/secure_frame.py. Deliberately a real, audited
+                 # library rather than a Python port of the firmware's
+                 # hand-rolled aes128.cpp/cmac.cpp - see that module's
+                 # docstring for why the independence matters: a port would
+                 # inherit any bug already in the C++ and the fixture check
+                 # would still pass with both sides confidently wrong.
