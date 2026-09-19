@@ -549,12 +549,100 @@ frame whose `parts[1]` is `":"`. Updating test data to match reality is
 usually filed as housekeeping; here it converted a surviving mutation into
 a killed one.
 
-### Stage 9.5 — Bench bring-up and demo artifact 🔴 Not started
+### Stage 9.5 — Bench bring-up and demo artifact ✅
 
-Flash both nodes, connect RX to the gateway via USB. Capture a legitimate
-exchange. Then demonstrate: (1) same frame sent twice → accepted once, rejected
-as replay; (2) bit-flipped frame → rejected MAC verification. This is both a
-working encrypted link and the report's strongest artifact.
+**Result (2026-09-19/20):** the secured link works end to end over real RF.
+Full verbatim capture in `docs/report/evidence/stage9_5_secured_link_bench.log`.
+
+**The chain, working:** sensing node → `seal()` → LoRa → keyless relay →
+serial → bridge → HTTP → verify → decrypt → replay check → store. Sixteen
+consecutive live frames accepted, zero rejections, RSSI −63 to −66 dBm, SNR
+13.0–13.8 dB.
+
+**The security demonstration**, on frames captured off the air:
+
+| Step | Result |
+|---|---|
+| Legitimate frame, seq 287 | **accepted** |
+| Byte-identical frame replayed | **rejected** — replayed or out-of-order seq |
+| seq 289 with one bit flipped in the ciphertext | **rejected** — failed verification |
+| Clean seq 289, *after* the forgery | **accepted** |
+
+The last two rows are the substantive result and the order matters. A forged
+frame claiming `seq=289` is rejected on its MAC, and the legitimate `seq=289`
+is *still accepted afterwards*. Had verification run after the replay check,
+the forgery would have advanced the window and the genuine frame would have
+come back "replayed" — a denial of service needing no key at all. This is
+`test_invalid_mac_cannot_poison_replay_window`'s property, demonstrated on
+frames that actually came off the air rather than in a unit test.
+
+**NVS persistence is hardware-verified, incidentally rather than by a
+dedicated test.** The TX boot log shows `Reset: power-on` alongside
+`[seq= 100]` as its first frame. A node with empty NVS starts at 0; this one
+resumed from a high-water mark committed to flash by an earlier boot. That is
+`storage/seq_store_nvs.cpp` — the one component `pio test -e native`
+structurally cannot reach, since ESP-IDF's NVS does not exist on the host —
+working on real hardware.
+
+**The v2→v3 frame growth costs zero airtime.** Measured 290 ms for 44 bytes,
+identical to the Stage 5 figure for 40 bytes, and not a coincidence of
+measurement precision: at SF9/BW125/CR4/5 both sizes quantise to **58 payload
+symbols**, 44 bytes landing exactly on the boundary (calculated 287.7 ms for
+both). The 0.48% duty cycle at 60 s cadence carries over unchanged. This
+retracts the caveat added at 9.3 that the 290 ms headline figure would need
+re-measuring — it was worth raising and turned out not to matter, which is a
+better outcome than not having checked.
+
+#### Defect found: DIO0 interrupt never fires (UNRESOLVED)
+
+The relay initialised cleanly and then received nothing, indefinitely.
+`init()` only exercises SPI, so "Radio init OK" proves the bus and not the
+interrupt — and since every signal in the normal build is routed through the
+DIO0 interrupt, the interrupt could not be ruled in or out from outside.
+Moving the wire between GPIO 7 and GPIO 14 with matching config changes did
+not help in either position.
+
+Resolved the ambiguity with a new `node_rx_poll` environment that polls
+`RegIrqFlags` for RxDone and prints `RegModemStat` once a second, ignoring
+DIO0 entirely. Result: **packets were arriving the whole time**, at RSSI −60
+dBm and SNR 13–14 dB. Radio, antennas, frequency, sync word and modem
+configuration are all correct; DIO0 is the sole fault and everything above
+the radio is innocent. The diagnostic env is kept in-tree rather than being a
+temporary edit, the way `comms/lora_link.cpp` was kept after Stage 3.
+
+**Open question before debugging it further: is the interrupt worth keeping?**
+`loop()` polls every 10 ms, airtime is 290 ms, packets arrive every 10 s, and
+RxDone stays latched in the register until read — so polling structurally
+cannot miss a packet in this application. Stage 6's design note in `main.cpp`
+justifies the interrupt against a *FreeRTOS task*, but never against
+*polling*, which turns out to be the alternative that matters. The interrupt
+may be buying nothing measurable here. To be decided before spending more
+bench time on the wiring.
+
+#### Incidental finding: simulated and real data share `node_id` space
+
+`main.py` starts a `ReplaySource` feeding synthetic telemetry for nodes 1–3
+into the *same* `IngestService`, every 5 s, **enabled by default**. Those
+frames are v2 and skip `_unseal()`, so they never touch the `ReplayWindow` —
+but the real hardware node and a simulated node are both `node_id 1`,
+distinguished only by the `source` column. Any per-node query that does not
+filter on source silently blends simulation with real telemetry. Flagged as a
+**Stage 10 blocker**, where real measurements start being the point.
+
+#### A prediction that missed, and why it is recorded
+
+The security demonstration was run twice. The first attempt had step 1
+rejected where "accepted" was predicted. Rather than re-running until it
+looked right, the code was checked first: `ReplayWindow()` is constructed
+empty with no database seeding, so a genuinely fresh process *should* accept
+seq 287. Re-running against a backend that had definitely just been restarted
+produced the predicted result exactly.
+
+No defect — the first attempt ran against a backend whose window was still
+populated from the live capture. The prediction was right about the mechanism
+and wrong about the state the system was in. Kept in the log because "we saw
+an unexplained rejection and chased it until we could account for it" is
+worth more than a clean transcript that hides the detour.
 
 ---
 

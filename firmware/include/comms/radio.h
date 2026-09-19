@@ -82,6 +82,31 @@ bool receive(uint8_t *buf, size_t max_len, size_t &out_len);
 float rssi();
 float snr();
 
+// --- Diagnostics ----------------------------------------------------------
+//
+// These read the modem's own registers over SPI and do NOT depend on the
+// DIO0 interrupt. That independence is the whole point: receive() above can
+// only ever report what the interrupt tells it, so when the interrupt is
+// itself the suspect, it cannot be used to investigate itself. Added at
+// Stage 9.5 when the relay initialised cleanly and then heard nothing,
+// leaving "no packets are arriving" and "packets arrive but DIO0 never
+// fires" indistinguishable from the outside.
+
+// RegIrqFlags (0x12). Bit 6 RxDone, bit 5 PayloadCrcError, bit 4
+// ValidHeader, bit 7 RxTimeout.
+uint16_t irq_flags();
+
+// RegModemStat (0x18), low 5 bits: bit 0 signal detected, bit 1 signal
+// synchronised, bit 2 RX ongoing, bit 3 header info valid, bit 4 modem
+// clear. Reports RF activity even when no complete packet ever decodes,
+// which is what separates "the band is empty" from "something is there but
+// not decoding".
+uint8_t modem_status();
+
+// Same contract as receive(), but polls RegIrqFlags for RxDone rather than
+// waiting on the DIO0 interrupt. Diagnostic path, not the shipping one.
+bool receive_polled(uint8_t *buf, size_t max_len, size_t &out_len);
+
 // RadioLib's numeric status code from the most recent init()/send()/
 // start_receive()/receive() call, for logging - see RadioLib's Module.h
 // for the RADIOLIB_ERR_* meanings.

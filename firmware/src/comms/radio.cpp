@@ -72,6 +72,36 @@ Status start_receive() {
     return Status::Ok;
 }
 
+uint16_t irq_flags() {
+    return lora.getIRQFlags();
+}
+
+uint8_t modem_status() {
+    return lora.getModemStatus();
+}
+
+bool receive_polled(uint8_t *buf, size_t max_len, size_t &out_len) {
+    // Bit 6 of RegIrqFlags is RxDone. Written as a local constant rather
+    // than reaching for RadioLib's macro so this stays readable against the
+    // SX1276 datasheet, which is the authority for what the bit means.
+    static const uint16_t IRQ_RX_DONE = 0x40;
+
+    if ((lora.getIRQFlags() & IRQ_RX_DONE) == 0) {
+        return false;
+    }
+
+    size_t len = lora.getPacketLength();
+    if (len > max_len) {
+        len = max_len;
+    }
+    // readData() clears the IRQ flags itself, so no explicit clear is
+    // needed here (and clearIRQFlags() is private in this RadioLib version).
+    g_last_error = lora.readData(buf, len);
+    out_len = len;
+    lora.startReceive();
+    return g_last_error == RADIOLIB_ERR_NONE;
+}
+
 bool receive(uint8_t *buf, size_t max_len, size_t &out_len) {
     if (!g_packet_flag) {
         return false;

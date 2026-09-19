@@ -283,6 +283,40 @@ void setup() {
     Serial.println();
 }
 
+#if defined(RX_POLL_DIAGNOSTIC)
+// Prints the modem's own view of the band once a second, independent of
+// DIO0, and receives by polling RegIrqFlags rather than by interrupt.
+// Build with: pio run -e node_rx_poll -t upload
+//
+// Reading the output:
+//   det/sync/hdr all 0, flags 0x00   nothing is arriving - RF side (antenna,
+//                                    frequency, distance, or TX not radiating)
+//   det or sync 1, RxDone never set  energy present but not decoding -
+//                                    modem config mismatch
+//   RxDone set here but the normal
+//   build receives nothing           packets arrive fine; DIO0/interrupt is
+//                                    the fault, and everything downstream of
+//                                    the radio is innocent
+static uint32_t last_status_ms = 0;
+
+static void print_modem_status() {
+    uint16_t flags = radio::irq_flags();
+    uint8_t st = radio::modem_status();
+    Serial.printf("  [poll] irq=0x%02x%s%s%s%s  modem=0x%02x det=%u sync=%u rx=%u hdr=%u  rssi=%.1f\n",
+                  (unsigned)(flags & 0xff),
+                  (flags & 0x40) ? " RxDone" : "",
+                  (flags & 0x20) ? " CRC_ERR" : "",
+                  (flags & 0x10) ? " ValidHdr" : "",
+                  (flags & 0x80) ? " RxTimeout" : "",
+                  (unsigned)st,
+                  (unsigned)((st >> 0) & 1),   // signal detected
+                  (unsigned)((st >> 1) & 1),   // signal synchronised
+                  (unsigned)((st >> 2) & 1),   // RX ongoing
+                  (unsigned)((st >> 3) & 1),   // header info valid
+                  radio::rssi());
+}
+#endif
+
 void loop() {
     // Sized to what the radio can deliver, not to what the protocol
     // currently is. A 44-byte frame into a 40-byte buffer would have been
@@ -291,7 +325,16 @@ void loop() {
     uint8_t buf[radio::MAX_PACKET_SIZE];
     size_t len = 0;
 
+#if defined(RX_POLL_DIAGNOSTIC)
+    uint32_t now = millis();
+    if (now - last_status_ms >= 1000) {
+        last_status_ms = now;
+        print_modem_status();
+    }
+    if (radio::receive_polled(buf, sizeof(buf), len)) {
+#else
     if (radio::receive(buf, sizeof(buf), len)) {
+#endif
         uint32_t heap_now = ESP.getFreeHeap();
         float rssi = radio::rssi();
         float snr = radio::snr();

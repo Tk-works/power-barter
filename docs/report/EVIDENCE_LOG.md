@@ -48,6 +48,7 @@ and 3 are already written and are not duplicated here.
 | `evidence/stage6_two_node_link.log` | Raw serial output: **93 consecutive packets**, RSSI/SNR, heap stability | Results |
 | `evidence/stage6b_2dbm_baseline_before_power_increase.log` | Raw serial output: 151 packets at 2 dBm (pre power increase), RSSI −56 to −74 dBm, SNR 9.5–14.2 dB, deliberate "before" half of a 2→10 dBm A/B comparison | Results |
 | `evidence/stage8_crypto_verification.log` | FIPS-197 and RFC 4493 vector results, 76-check suite, sealed frame bytes | Results, Verification |
+| `evidence/stage9_5_secured_link_bench.log` | **Raw serial + terminal output: the secured link working over real RF. TX boot proving NVS seq persistence, DIO0 interrupt defect and the polling diagnostic that isolated it, four decrypted over-the-air frames, 16 live frames accepted, the accept/replay-reject/tamper-reject/no-poisoning demonstration, and a prediction that missed with its resolution** | Results, Verification, Discussion |
 | `evidence/build_failures_and_fixes.log` | Defects encountered during bring-up and how each was diagnosed | Discussion, Reflection |
 
 ---
@@ -59,7 +60,13 @@ Everything in this table is a real measurement with a traceable source.
 | Result | Value | Source |
 |---|---|---|
 | LoRa time-on-air, 40-byte frame at SF9 | **290 ms measured** (287.7 ms calculated) | `stage5_lora_tx_airtime.log` |
-| Duty cycle at 60 s cadence | **0.48%** (within 1% allowance) | derived from above |
+| LoRa time-on-air, **44-byte** sealed v3 frame at SF9 | **290 ms measured** (287.7 ms calculated) — *identical*: both sizes quantise to 58 payload symbols, 44 bytes landing exactly on the boundary, so the v2→v3 growth costs zero airtime | `stage9_5_secured_link_bench.log` |
+| Duty cycle at 60 s cadence | **0.48%** (within 1% allowance) — unchanged by the v3 frame growth, per the row above | derived from above |
+| Secured link over real RF, live frames accepted | **16 consecutive**, zero rejections, RSSI −63 to −66 dBm, SNR 13.0–13.8 dB | `stage9_5_secured_link_bench.log` |
+| Replay rejected on real captured frame | byte-identical frame accepted once, then refused | `stage9_5_secured_link_bench.log` §5 |
+| Tamper rejected on real captured frame | one flipped ciphertext bit → MAC verification failure | `stage9_5_secured_link_bench.log` §5 |
+| Forged frame cannot poison the replay window | forged `seq=289` refused, legitimate `seq=289` still accepted afterwards | `stage9_5_secured_link_bench.log` §5 |
+| NVS `seq` persistence on real hardware | power-on boot resumed at `seq=100`, not 0 | `stage9_5_secured_link_bench.log` §1 |
 | Two-node link, consecutive packets decoded | **93** (seq 7–99), zero loss, all fields byte-accurate | `stage6_two_node_link.log` |
 | Link quality at bench range, 2 dBm | RSSI −53 to −64 dBm; SNR +10.0 to +14.2 dB | `stage6_two_node_link.log` |
 | Firmware heap stability | flat across 92 consecutive packets | `stage6_two_node_link.log` |
@@ -316,16 +323,88 @@ report about test data drifting away from the system it samples.
 **Open items carried into Stage 9.5 (the first step needing the radio):**
 
 - Flash both nodes and confirm a real over-the-air exchange. Everything up
-  to this point is verified only in software.
+  to this point is verified only in software. — **RESOLVED**, see below.
 - **`LORA_POWER_DBM` must stay at 2** for all of 9.5 — it is the known-good
   baseline. Retry 10 dBm on a wall adapter as a *separate* change
-  afterwards, never concurrently with bench bring-up.
+  afterwards, never concurrently with bench bring-up. — *Held at 2
+  throughout. Retry still open.*
 - **Re-measure airtime at 44 bytes.** The 290 ms figure is for 40 bytes and
-  no longer describes what is transmitted.
+  no longer describes what is transmitted. — **RETRACTED.** It does still
+  describe it, exactly. Both 40 and 44 bytes quantise to 58 payload symbols
+  at SF9/CR4/5, so the figure is unchanged and so is the 0.48% duty cycle.
+  The caveat was worth raising and turned out not to apply; left here with
+  its correction rather than deleted, since "checked whether the frame
+  growth mattered and it provably did not" is a stronger claim than never
+  having asked.
 - Confirm NVS `seq` persistence on real hardware by power-cycling the TX
   node — the one part of Stage 9.2 that host tests structurally could not
-  reach (`storage/seq_store_nvs.cpp`).
+  reach (`storage/seq_store_nvs.cpp`). — **RESOLVED**, and without needing
+  a dedicated test: the TX boot log shows `Reset: power-on` with
+  `[seq= 100]` as its first frame, where an empty NVS would give 0.
 - `security_keys.h.example`'s `Get-Random` comment, still open from above.
+  — *Still open.*
+
+---
+
+### 2026-09-20 (00:30) — Stage 9.5 complete: secured link working over real RF
+
+**Stage 9 is done.** Two ESP32-S3 nodes exchanging AES-128-CTR encrypted,
+CMAC-authenticated, replay-protected telemetry over a real 433 MHz link,
+end to end into the backend. Verbatim capture in
+`evidence/stage9_5_secured_link_bench.log`; interpretation in
+`FIRMWARE_ROADMAP.md` Stage 9.5. Headline numbers are in the results table
+above.
+
+The substantive security result is not the replay or tamper rejection on
+its own — it is that a forged frame claiming `seq=289` was refused on its
+MAC and the *legitimate* `seq=289` was then still accepted. Verification
+demonstrably precedes the replay check, so an attacker with no key cannot
+lock a node out by poisoning its window. That property was unit-tested at
+8b.4; it is now demonstrated on frames that came off the air.
+
+**Defect found, unresolved: the DIO0 interrupt never fires.** The relay
+initialised cleanly and heard nothing. Because every signal in the normal
+build routes through that interrupt, it could not be ruled in or out from
+outside — so a `node_rx_poll` diagnostic env was added that polls the
+modem's own registers and ignores DIO0. Packets had been arriving the whole
+time at RSSI −60 dBm, SNR 13–14 dB. Radio, antennas, frequency, sync word
+and modem config are all correct. Everything in this entry was captured on
+the polling build.
+
+Before debugging the wiring further there is a design question worth
+settling: `loop()` polls every 10 ms, airtime is 290 ms, packets arrive
+every 10 s, and RxDone latches until read — so polling structurally cannot
+miss a packet here. Stage 6 justified the interrupt against a FreeRTOS
+task, never against polling. The interrupt may be buying nothing this
+application can measure.
+
+**Incidental finding, flagged as a Stage 10 blocker:** `main.py` runs a
+`ReplaySource` feeding synthetic telemetry for nodes 1–3 through the *same*
+`IngestService`, every 5 s, **on by default**. The real hardware node and a
+simulated node are both `node_id 1`, separated only by the `source` column,
+so any per-node query that does not filter on source blends simulation with
+real data. Harmless while telemetry is placeholder constants; not harmless
+once the INA219s are producing real measurements.
+
+**A prediction that missed.** The security demonstration was run twice; the
+first attempt rejected a frame that was predicted to be accepted. The code
+was checked before re-running rather than after — `ReplayWindow()` is
+constructed empty with no DB seeding — and a genuinely fresh backend then
+behaved exactly as predicted. No defect: the prediction was right about the
+mechanism and wrong about the state the system was in. Recorded in the log
+with its resolution rather than tidied away.
+
+**Open items carried forward:**
+
+- **DIO0 interrupt defect**, above — decide interrupt-vs-polling first.
+- **`node_id` collision between simulated and real data** — Stage 10 blocker.
+- **Backend startup logging does not appear under uvicorn**, so the running
+  configuration (keys loaded, replay on/off) cannot be confirmed from its
+  output. Minor, but a backend that will not say what mode it is in is a
+  poor thing to debug against.
+- `LORA_POWER_DBM` 10 dBm retry on a wall adapter; `PIN_LORA_DIO0` wiring
+  write-up (now entangled with the defect above); ICASA e.r.p. figure;
+  `Get-Random` in the key template — all still open from earlier entries.
 
 ## Known gaps in this evidence log
 
