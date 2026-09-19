@@ -286,10 +286,113 @@ the forged frame despite its MAC never verifying.
 
 ## Stage 9 — Hardware-in-the-loop encrypted LoRa link
 
-Two real nodes exchanging authenticated, encrypted v2+MAC packets over
-actual SPI/radio. This is also the strongest demo artifact for the report:
-capture a legitimate exchange, then show a replayed packet and a
-bit-flipped packet both get rejected at the gateway.
+Two real nodes exchanging authenticated, encrypted v3 (40-byte plaintext +
+4-byte CMAC tag) packets over actual SPI/radio. Split into sub-stages to
+isolate faults during bench work: 9.1 proves the serial-to-HTTP path, 9.2
+persists seq so reboot doesn't reset it, 9.3 wires TX to encrypt before
+transmit, 9.4 makes RX a pure relay (no local decode), 9.5 captures and
+demonstrates both accepted and rejected frames.
+
+### Stage 9.1 — Serial-to-HTTP bridge 🟡 IN PROGRESS
+
+**Objective:** move sealed frames from the RX relay node's USB serial to the
+backend /ingest/frame endpoint, with zero validation happening in the bridge.
+The bridge is transport only; the backend decides what is acceptable.
+
+**Design:** `gateway/bridge.py` carries LoRa bytes (sealed, opaque, 44 bytes)
+from a relay node's serial port to the backend via HTTP POST. Format is
+`PBF <hex> [<rssi> [<snr>]]` — printable on a bench monitor, easy to parse.
+Transport functions are injected (not hardcoded), so tests run without
+hardware or network. Parsing distinguishes "not a frame line" (the node's own
+banner/logs, ignored silently) from "claimed to be a frame and is malformed"
+(counted, logged). Deliberately does NOT validate frame length, version, MAC,
+or sequence — reimplementing those checks here would create a second
+implementation free to drift from the tested one, the same failure mode
+`gateway/secure_frame.py`'s module docstring exists to prevent.
+
+**Tests:** `gateway/tests/test_bridge.py`, 16 checks. Three parse-time tests
+(frame line format, no-payload error, bad-hex error), five bridge-behaviour
+tests (forwards unvalidated, handles malformed lines and network failures
+without stopping), three end-to-end tests using the real `IngestService` +
+`KeyStore` + the committed `secured_frame_v3.bin` fixture wrapped in the PBF
+line format — proof that the whole host-side chain works before the radio is
+involved. Mutation tested: adding a plausible 44-byte length check broke
+exactly the "bridge must not validate locally" test; changing malformed-hex
+to silently return None broke exactly the three tests that depend on the
+noise-vs-corruption distinction, while correctly leaving the empty-payload
+check unaffected.
+
+**Result (2026-09-19):** 16 passed, 0 failures. Mutations caught. Full suite
+at 230 passed (214 backend + gateway, + 16 bridge).
+
+### Stage 9.2 — Persisted sequence counter (NVS) 🟡 IN PROGRESS
+
+**Objective:** TX node persists seq to ESP32 NVS using reserve-ahead batching,
+so a reboot doesn't reset it. This closes two failure modes:
+
+1. *Availability:* reboot resetting seq to 0 would look identical to a replay
+   attack (strictly-increasing seq demand) at the gateway and permanently lock
+   the node out.
+
+2. *Confidentiality:* `build_counter_block()` in `crypto/secure_frame.cpp`
+   copies `(node_id || seq)` straight into the AES-CTR nonce. Under an
+   unrotated key, a seq that resets to 0 on reboot reuses the exact keystream
+   it used before — textbook two-time-pad break, full plaintext leakage.
+
+**Design:** Reserve-ahead batching, not write-every-frame. On init (and
+whenever in-RAM counter reaches the current reservation limit), a new mark
+`SEQ_RESERVE_BATCH` (100) ahead is committed to flash *before* any value in
+that new range is handed out. Reboot always resumes from the persisted mark
+(never the last actually-used value), so even a crash the instant after a
+commit cannot cause reuse — the mark was already persisted.
+
+Cost: up to 99 seq values burned per reboot; against a 32-bit seq space,
+irrelevant even under pathological reboot-per-frame faults.
+
+Layering: `seq_store.cpp` is dependency-free (stdint only), built and tested
+on the host via `pio test -e native` — the reservation arithmetic (where a bug
+would silently reopen nonce reuse) is the verified code. `seq_store_nvs.cpp`
+wraps Preferences.h and is hardware-only (ESP32 NVS doesn't exist on the host).
+The adapter is thin and mechanical; its correctness is proved on real hardware
+at Stage 9.5 via power-cycle test.
+
+**Tests:** seven host tests, 1268 checks. New test
+`test_a_failed_commit_leaves_the_reservation_untouched` exercises the exact
+state-corruption case the module's safety property rests on: a failed flash
+write must not corrupt `reserved_up_to`, or an unsafely-handed value could
+reuse after reboot. Three mutations:
+- **Mutation A** (advance `reserved_up_to` before checking store()): 3 failures
+  — test caught state corruption leading to value reuse.
+- **Mutation B** (>= to > in rollover trigger): 7 failures — off-by-one breaks
+  boundary condition.
+- **Mutation C** (resume from persisted+1): 113 failures — cascades through
+  entire invariant (super-tight coupling).
+
+TX role wired: `seq_store_init()` in setup(), `seq_store_next()` checked before
+every transmission. NVS failure → skip transmission, not fallback to in-RAM.
+
+**Result (2026-09-19):** 1268 checks, 0 failures against correct code. All three
+mutations caught. Committed.
+
+### Stage 9.3 — TX seals frames before transmit 🔴 Not started
+
+Modify `src/main.cpp` TX role: call `crypto::seal()` on the plaintext frame
+before `radio::send()`. Requires real per-node keys to be generated and placed
+in `firmware/include/security_keys.h.example` (per node) and
+`gateway/keys.json` (one file, all nodes) — both gitignored.
+
+### Stage 9.4 — RX node becomes a pure relay 🔴 Not started
+
+Modify `src/main.cpp` RX role and the radio RX buffer size to match v3 (44
+bytes, not 40). Stop attempting local decode; emit `PBF <hex> <rssi> <snr>`
+lines matching the bridge's expected format.
+
+### Stage 9.5 — Bench bring-up and demo artifact 🔴 Not started
+
+Flash both nodes, connect RX to the gateway via USB. Capture a legitimate
+exchange. Then demonstrate: (1) same frame sent twice → accepted once, rejected
+as replay; (2) bit-flipped frame → rejected MAC verification. This is both a
+working encrypted link and the report's strongest artifact.
 
 ---
 

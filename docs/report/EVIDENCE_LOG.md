@@ -117,46 +117,36 @@ everything above it had already been proven separately.
 
 ---
 
-## Current status (hardware access resumed, 2026-09-19)
+## Current status (2026-09-19, Stage 9.2 complete)
 
-Full component set collected (INA219s, LoRa modules, MPPT, battery, buck
-regulators). Between the pause and now, F1 (identity/auth), F2
-(roles/scoping/audit, four sub-stages) and Stage 8b (gateway-side secured
-telemetry, hardware-free by design) were all completed — see
-`evidence/access_control_and_secured_telemetry.md` for the full record; that
-file supersedes this section's earlier note that Stage 8b "has not been
-started." Firmware work resumes at **Stage 9** (hardware-in-the-loop
-encrypted link), carrying forward:
+Full component set collected. Work completed since hardware access resumed:
 
-- **`LORA_POWER_DBM` is at 2**, proven reliable. A raise to 10 dBm failed
-  deterministically (TX timeout, RadioLib error -5) on laptop USB power;
-  reverting to 2 dBm on identical wiring immediately fixed it, isolating the
-  cause to current draw rather than a wiring fault. Full diagnosis:
-  `evidence/build_failures_and_fixes.log` entry 6. **Next action:** retry
-  10 dBm on a wall adapter or powered USB hub, not a laptop port.
-- **`PIN_LORA_DIO0` moved 14 → 7**, deliberate, confirmed with tk during the
-  same troubleshooting session — exact wiring rationale still to be written
-  up now that hardware is accessible again.
-- **ICASA e.r.p./duty-cycle numeric limit is still unconfirmed** from
-  primary source (`PACKET_FORMAT.md` §5.1) — independent of the above, and
-  not blocking indoor bench work.
-- **Real per-node keys need generating** before Stage 9 can run —
-  `firmware/include/security_keys.h` (per node) and `gateway/keys.json`
-  (gateway side), both gitignored with committed `.example` templates.
-- **Two Stage 9 blockers found during design review, not yet fixed:**
-  firmware's `seq` counter was never made NVS-persistent despite the v2
-  wire-format design and the crypto test suite's own comments assuming it
-  was — now a blocker for both availability (a reboot looks like sustained
-  replay-rejection at the gateway) and confidentiality (counter-block reuse
-  under an unrotated key); and the RX node's receive buffer is sized for a
-  40-byte v2 frame, not the 44-byte v3 frame it will actually receive.
-- **Gateway hosting discussed, not yet built:** laptop-always-on identified
-  as a real limitation (continuous draw plausibly 10–20% of a household's
-  daily PV generation); relay-plus-WiFi-buffering and a Raspberry Pi host
-  named as the path forward, ESP32-as-full-gateway and a Pi Pico both
-  considered and rejected. Full reasoning in
-  `evidence/access_control_and_secured_telemetry.md` §4 and
-  `evidence/alternatives_considered.md` #26–27.
+- **F1** (identity/auth) — ✅ 
+- **F2** (roles/scoping/audit, 4 sub-stages) — ✅
+- **Stage 8b** (gateway crypto mirror) — ✅ 
+- **Stage 9.1** (serial-to-HTTP bridge) — ✅ 16 tests, 0 failures
+- **Stage 9.2** (seq NVS persistence) — ✅ 1268 checks, 0 failures (7 tests, 3 mutations caught)
+
+See `evidence/access_control_and_secured_telemetry.md` for F1/F2/8b detail;
+`FIRMWARE_ROADMAP.md` for Stage 9.1–9.2 full results. **Firmware resumes at
+Stage 9.3** (TX seals frames). Outstanding items:
+
+- **`LORA_POWER_DBM` at 2** — proved reliable. Raise to 10 dBm on wall adapter
+  (not laptop USB) still pending. Full diagnosis: `build_failures_and_fixes.log`
+  entry 6.
+- **`PIN_LORA_DIO0` rewired 14 → 7** — deliberate, confirmed. Wiring rationale
+  writeup still pending.
+- **ICASA e.r.p./duty-cycle numeric limit** — still unconfirmed from primary
+  source, not blocking indoor work.
+- **Real per-node keys** — must be generated and placed in
+  `firmware/include/security_keys.h.example` (per node) and `gateway/
+  keys.json.example` (all nodes, gitignored) before Stage 9.3 can transmit.
+- **RX buffer size** — still 40 bytes (v2), needs resizing to 44 (v3) for
+  Stage 9.4.
+- **Gateway hosting discussion** — recorded in `evidence/
+  access_control_and_secured_telemetry.md` §4 and
+  `alternatives_considered.md` #26–27. WiFi relay + Pi host is the path
+  forward; still future work after Stage 9.5 completes.
 
 ## Known gaps in this evidence log
 
