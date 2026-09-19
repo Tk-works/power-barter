@@ -1,0 +1,7 @@
+{
+  "_comment": "TEMPLATE, NOT USABLE AS-IS. Copy to gateway/keys.json (gitignored, never commit real keys) and replace both key values for each node with real random bytes matching what is baked into that node own firmware/include/security_keys.h. k_enc and k_mac must differ from each other and neither may be all-zero - see docs/SECURITY.md section 3.",
+  "4242": {
+    "k_enc": "00000000000000000000000000000000",
+    "k_mac": "00000000000000000000000000000000"
+  }
+}

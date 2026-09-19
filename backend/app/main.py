@@ -31,6 +31,7 @@ from backend.app.config import Settings
 from backend.app.ingest.replay import ReplaySource
 from backend.app.ingest.service import IngestService
 from backend.app.models import accounts, db
+from gateway.keys import KeyStore, KeysNotConfigured
 
 log = logging.getLogger(__name__)
 
@@ -73,10 +74,30 @@ async def lifespan(app: FastAPI):
         household_for_node=household_for_node,
         resolve_session=resolve_session,
     )
+
+    # Stage 8b.4: request-time failure, not startup failure. A missing or
+    # invalid keys file must not take the whole backend down - replay
+    # traffic, the frontend, and everything F1/F2 built are all unaffected
+    # by whether real crypto keys happen to be configured yet. It only
+    # means a real v3 secured frame gets rejected (PacketError -> 422) at
+    # the point one actually arrives, with app.state.ingest's keys left as
+    # None below. What this must NEVER mean is v3 traffic silently being
+    # treated as trusted because no keys were configured - IngestService's
+    # _unseal() raises rather than falling through to any default.
+    try:
+        gateway_keys = KeyStore.from_file()
+        log.info("Gateway keys loaded for %d node(s)", len(gateway_keys))
+    except KeysNotConfigured as exc:
+        gateway_keys = None
+        log.warning("Gateway keys not configured (%s) - v3 secured frames "
+                    "will be rejected until this is fixed; v2/replay "
+                    "traffic is unaffected.", exc)
+
     app.state.ingest = IngestService(
         app.state.conn,
         on_reading=app.state.ws_manager.broadcast,
         lock=app.state.db_lock,
+        keys=gateway_keys,
     )
     app.state.replay_task = None
 

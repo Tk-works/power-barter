@@ -41,3 +41,7 @@ backend/*.db
 backend/*.db-journal
 backend/*.db-wal
 backend/*.db-shm
+
+# Gateway-side per-node AES keys - never commit (docs/SECURITY.md section 3).
+# The committed template is gateway/keys.example.json.
+gateway/keys.json

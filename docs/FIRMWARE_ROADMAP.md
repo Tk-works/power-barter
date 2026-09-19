@@ -7,26 +7,33 @@ dependencies → files touched → implementation → build/flash/test
 instructions → expected results → **wait for confirmation before the next
 stage**. Nothing here is written until its stage is actually reached.
 
-**Last updated:** 2026-09-16.
+**Last updated:** 2026-09-19.
 
 **Status key:** ✅ Done · 🟡 In progress · 🔴 Not started
 
 ---
 
-## ⏸ Paused for hardware access (as of 2026-09-16)
+## ▶ Hardware access resumed (2026-09-19)
 
-tk is away from the boards. Firmware work resumes from this exact state:
+Full component set collected (INA219s, LoRa modules, MPPT, battery, buck
+regulators). Stage 8b was completed the evening before, hardware-free,
+specifically to clear it off the critical path before bench time — see its
+Result section below. Firmware work resumes at **Stage 9**, carrying
+forward the unresolved items from the previous pause:
 
-- `LORA_POWER_DBM` reverted to **2** after a raise to 10 dBm failed
+- `LORA_POWER_DBM` is at **2** after a raise to 10 dBm failed
   deterministically (TX timeout). Root-caused to laptop USB supply current
   limits, not a wiring defect — see
   `docs/report/evidence/build_failures_and_fixes.log` entry 6. **First
-  thing to try on return:** retry 10 dBm on a wall adapter/powered hub.
-- `PIN_LORA_DIO0` moved 14 → 7 (deliberate, confirmed) during the same
-  session — needs its wiring rationale written up properly once back at
-  the hardware.
-- Stage 8b (below) is unblocked and hardware-free — a reasonable thing to
-  pick up in parallel with backend/website work.
+  thing to try now:** retry 10 dBm on a wall adapter/powered hub.
+- `PIN_LORA_DIO0` moved 14 → 7 (deliberate, confirmed) — still needs its
+  wiring rationale written up properly now that hardware is accessible
+  again.
+- Real per-node keys need generating and placing in
+  `firmware/include/security_keys.h` (per node) and `gateway/keys.json`
+  (gateway side, one file covering all nodes) before Stage 9's encrypted
+  link can run — both gitignored, both have committed `.example` templates
+  with the generation command in their own comments.
 
 ---
 
@@ -204,20 +211,78 @@ plaintext codec uses, giving the Python side a known-answer target.
 Firmware can reach Stage 9 without it, but end-to-end to the backend needs
 it. Tracked as Stage 8b below.
 
-## Stage 8b — Gateway-side Python crypto mirror 🔴
+## Stage 8b — Gateway-side Python crypto mirror ✅
 
-`gateway/` needs an independent implementation of the same construction,
-verified against `secured_frame_v3.bin` so the two cannot silently drift —
-exactly how `packet_v2.bin` keeps the plaintext codec honest. Plus the
-replay window: track last-accepted `seq` per `node_id`, reject anything not
-strictly greater (`SECURITY.md` section 7).
+**Result (2026-09-19):** four sub-stages, 25 new tests (`gateway/tests/
+test_secure_frame.py`: 18; `backend/tests/test_ingest_secure.py`: 7), full
+suite (`backend/tests` + `gateway/tests`) at **214 passed**. Done entirely
+hardware-free, the evening before hardware access resumed, specifically so
+Stage 9 starts at the bench rather than in an editor.
 
-Pure logic, no radio, no board needed — built and tested in the `native`
-PlatformIO environment against known AES test vectors, same philosophy as
-the existing packet-codec tests. Encrypt → decrypt round-trip, MAC
-generation/verification, and a deliberately-tampered-frame case (flipped
-bit → MAC check fails) and a deliberately-replayed-`seq` case (gateway-side
-logic rejects it).
+**8b.1 — `gateway/secure_frame.py`: `seal()`/`open_frame()`.** Deliberately
+NOT a Python port of `firmware/src/crypto/aes128.cpp`/`cmac.cpp` — a
+translation would inherit any bug already in the C++, and the fixture check
+would then pass with both sides confidently wrong together. Uses
+pyca/cryptography (AES-ECB as the raw block-cipher primitive for CTR
+keystream generation, `cmac.CMAC` for RFC 4493) as a genuinely independent
+implementation. Verified against the committed `secured_frame_v3.bin` —
+decrypts a frame the *firmware itself* produced and checks every field.
+Mutation tested: corrupting the counter-block index byte (`block[15] = 0`
+instead of `index`) broke exactly the fixture test and nothing else — the
+roundtrip test stayed green because `seal()`/`open_frame()` share the same
+counter-block logic and were broken together, in agreement. That is the
+concrete demonstration of why the fixture test — not the roundtrip test —
+is the one that matters.
+
+**8b.2 — rejection sweep**, mirroring `test_crypto.cpp` lines 133–246
+exactly so both implementations reject identically: all 44 single-byte
+tamper positions, wrong key, malformed length, bare-v2 downgrade. Mutation
+tested: truncating the MAC comparison to 3 of 4 tag bytes broke exactly one
+tamper position (43, the untested byte) out of 44 — proof the full sweep is
+required, not a spot-check.
+
+**8b.3 — `ReplayWindow`.** One atomic `accept(node_id, seq)` method,
+deliberately not split into `check()`/`update()` — `seq` is attacker-
+controlled before MAC verification, so a caller that could check and update
+in separate calls could be tricked into updating on an unverified frame.
+Mutation tested: making `accept()` update state even on rejection broke
+`test_rejected_frame_does_not_corrupt_the_window` — but only after that
+test itself was corrected first. Its original form (100 → 50 rejected → 101
+accepted) couldn't have caught this bug regardless of which way `accept()`
+behaved, since 101 exceeds both the real and the corrupted baseline —
+caught before the mutation was even run, by checking whether the test's own
+values could discriminate the property it claimed to test.
+
+**8b.4 — wired into `IngestService.ingest_frame()`**, not the HTTP endpoint,
+so `/ingest/frame` needs zero crypto awareness — a rejected frame is just
+another `PacketError`, same as it always handled. Per-node keys load from
+`gateway/keys.json` (gitignored; `gateway/keys.example.json` committed,
+mirroring `security_keys.h.example`'s placeholder-detection and key-
+separation checks). **Design call, reviewed and confirmed with tk:**
+missing/invalid keys fail at request time, not startup — the whole backend
+must not go down over crypto keys not being configured yet, but a missing
+KeyStore must never become a permissive fallback for secured traffic.
+Dispatch to the v3 path is on the frame's own version byte
+(`raw[0] == SECURED_VERSION`), not on length — tk's correction to the
+original design, which had checked `len(raw) == 44`. Length and version
+happen to coincide today (v2 fixed at 40 bytes, v3 fixed at 44), but
+version is what the protocol actually uses to mean "this is a secured
+frame"; dispatching on length would have been relying on a coincidence
+rather than reading the field designed for the purpose.
+
+The property this whole stage was built toward: MAC verification must
+complete *before* the replay window is ever touched, so a forged frame with
+an arbitrary `seq` that fails authentication cannot poison a node's window
+and lock out every legitimate frame afterwards — a denial-of-service
+needing no key at all. Proved end-to-end, not by mocking `ReplayWindow` in
+isolation, by `test_invalid_mac_cannot_poison_replay_window`: a
+corrupted-tag frame carrying `seq=0xFFFFFFFF` is rejected, then a
+legitimate frame at `seq=101` for the same node must still succeed.
+Mutation tested by swapping the order (read `seq` and check replay from the
+*unverified* sealed header, before `open_frame()`): broke exactly that one
+test, and the traceback showed the precise mechanism — the legitimate
+follow-up frame rejected as `"replayed or out-of-order seq"`, poisoned by
+the forged frame despite its MAC never verifying.
 
 ## Stage 9 — Hardware-in-the-loop encrypted LoRa link
 
