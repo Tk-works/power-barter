@@ -453,3 +453,135 @@ always-on laptop genuinely optional. Recommended as the step after Stage 9,
 not before it: Stage 9's goal is proving the secured link works over a real
 radio, and adding WiFi at the same time would introduce a variable without
 making that demonstration more convincing.
+
+---
+
+## 28. Serial-to-HTTP bridge: validate frames locally vs. forward blindly
+
+**Chosen:** the bridge (`gateway/bridge.py`) parses a hex line and forwards
+the bytes. It checks nothing about the frame — not length, not version, not
+MAC, not sequence number.
+**Rejected:** having the bridge reject obviously-bad frames before spending a
+network round trip on them.
+
+The rejected option is superficially attractive — why POST a 3-byte nonsense
+frame the backend will certainly refuse? — and that is exactly why it is
+worth recording. Every check added here is a second copy of a rule that
+already exists and is tested in `backend/app/ingest/service.py`, free to
+drift from it the moment either side changes. This is the same failure mode
+#22 (independent crypto implementation) and `secure_frame.py`'s own module
+docstring exist to prevent. The bridge is transport; the backend decides.
+
+Pinned by test (`test_bridge_does_not_validate_frames_locally`): a 3-byte
+frame must be *forwarded*, not filtered. Mutation-tested by adding the
+plausible 44-byte length check a future contributor would think helpful — it
+broke exactly that test and nothing else. A test that fails when someone
+improves the code is protecting a decision rather than a behaviour, and that
+distinction is worth making explicitly in the report.
+
+---
+
+## 29. Persisting `seq`: write-every-frame vs. reserve-ahead vs. time-gated
+
+**Chosen:** reserve-ahead batching with N=100 — commit a high-water mark N
+values ahead of the in-RAM counter, and never hand out a value the flash does
+not already cover. **tk's call**, after the three options were put with
+costs.
+**Rejected (A):** one NVS write per frame.
+**Rejected (C):** time-gated writes — persist at most every X seconds.
+
+The decision only matters because `seq` is not merely a counter: it is copied
+straight into the AES-CTR nonce (`crypto/secure_frame.cpp`
+`build_counter_block()`). A repeated `seq` under an unrotated key repeats the
+keystream, which is a full confidentiality break (NIST SP 800-38A), not a
+tidiness problem. That reframes the whole question — this is a security
+requirement wearing the costume of a flash-wear optimisation, and it was
+originally scoped in the roadmap at Stage 4 as exactly that, then never
+implemented.
+
+**A** is the simplest and is also completely safe: the persisted value is
+always exactly the last used one. Its cost is write frequency against a flash
+endurance budget that could not be quantified honestly without knowing the
+NVS partition size and the eventual transmission cadence — and the cadence is
+itself still unsettled (60 s in the design vs. the supervisors' 2–10 min
+guidance, unreconciled). Rejected for that unquantified exposure rather than
+for any demonstrated problem.
+
+**C** was rejected outright and is the more interesting rejection: it costs
+the same complexity as reserve-ahead while only *reducing the probability* of
+nonce reuse near a reboot rather than eliminating it. It is strictly dominated
+— worse safety for equal effort. Recording it matters because it is the
+option that sounds like a reasonable compromise and is not one.
+
+**Cost of the chosen option:** up to N−1 `seq` values burned per reboot.
+Against a 32-bit space this is irrelevant even under a pathological
+reboot-every-frame fault, which is the only reason N can be chosen for
+write-frequency convenience rather than by careful budget.
+
+---
+
+## 30. PlatformIO test reporting: custom runner vs. accept misleading labels
+
+**Chosen:** leave `pio test -e native` reporting every suite as `SKIPPED`
+with a "0 succeeded" summary, and read the printed `N checks, M failures`
+line instead.
+**Rejected:** `test_framework = custom` plus a `test/test_custom_runner.py`.
+
+These tests are hand-rolled (own `main()`, own `CHECK` macro) rather than
+Unity-based, for reasons predating this decision — they double as a fixture
+emitter and run standalone under plain `g++`. PlatformIO classifies results
+by parsing Unity-format output, finds none, and abstains.
+
+The rejected fix was first attempted on a **wrong premise**: `test_framework
+= custom` was believed to mean "judge by exit code". It does not — it means
+"I supply my own runner", and PlatformIO then demands a Python
+`CustomTestRunner` class. Recorded here because the error is instructive: a
+configuration claim about third-party tooling was asserted without checking
+the documentation, one message after a different claim about the same file
+*had* been checked. The cost was a wasted build cycle.
+
+Accepting the misleading label is a real cost, honestly: the summary table
+says "0 succeeded" when everything passes, so a genuine future failure looks
+the same as today's success at a glance. It is accepted because the fix is a
+new, untested Python file in the test infrastructure bought for a cosmetic
+reporting gain. Revisit if these tests ever move to Unity.
+
+---
+
+## 31. Verifying the TX seal path: commit the host harness vs. run once and delete
+
+**Chosen:** build a throwaway host harness replicating `main.cpp`'s
+encode→seal call sequence, run it through the real `IngestService` with the
+real keys, confirm accept / replay-reject / tamper-reject, then **delete it**.
+**Rejected:** committing it as a regression test.
+
+`main.cpp` cannot be built on the host (it needs Arduino), so a committed
+harness would necessarily *replicate* the TX call sequence rather than
+*invoke* it — a second copy of the thing under test, free to drift from the
+real path the moment `main.cpp` changes, while continuing to report green.
+That is precisely the failure mode rejected in #22 and #28. Its coverage is
+already held by the committed `secured_frame_v3.bin` fixture, which was
+emitted by the firmware's own crypto and is checked by the Python side.
+
+Worth distinguishing two things that look similar: running something once to
+check your own work before handing it over is cheap and was clearly correct
+here — it caught nothing, but it would have caught a wrong argument order or
+buffer size before a flash cycle was spent. Keeping that same thing as a
+permanent test is a different decision with different economics.
+
+---
+
+## 32. Bench node identity: keep `node_id = 1` vs. adopt the fixture's 4242
+
+**Chosen:** `TEST_NODE_ID` stays 1; `gateway/keys.json` carries the real keys
+under `"1"`.
+**Rejected:** moving the firmware to 4242 to match `keys.example.json` and
+the committed crypto fixture.
+
+4242 is a test sentinel that exists only inside the fixture and the test
+suites. Real nodes are numbered from 1, and the Stage 6 two-node link logs
+(93 consecutive packets) already record node 1 — adopting 4242 would mean the
+Stage 6 and Stage 9 serial logs in the report refer to the same physical node
+by two different identifiers, for no benefit beyond matching a template's
+placeholder. The template keeps 4242 precisely because it is obviously not a
+real deployment id.

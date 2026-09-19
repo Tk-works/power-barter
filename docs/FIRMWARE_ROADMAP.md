@@ -293,7 +293,7 @@ persists seq so reboot doesn't reset it, 9.3 wires TX to encrypt before
 transmit, 9.4 makes RX a pure relay (no local decode), 9.5 captures and
 demonstrates both accepted and rejected frames.
 
-### Stage 9.1 — Serial-to-HTTP bridge 🟡 IN PROGRESS
+### Stage 9.1 — Serial-to-HTTP bridge ✅
 
 **Objective:** move sealed frames from the RX relay node's USB serial to the
 backend /ingest/frame endpoint, with zero validation happening in the bridge.
@@ -325,7 +325,7 @@ check unaffected.
 **Result (2026-09-19):** 16 passed, 0 failures. Mutations caught. Full suite
 at 230 passed (214 backend + gateway, + 16 bridge).
 
-### Stage 9.2 — Persisted sequence counter (NVS) 🟡 IN PROGRESS
+### Stage 9.2 — Persisted sequence counter (NVS) ✅
 
 **Objective:** TX node persists seq to ESP32 NVS using reserve-ahead batching,
 so a reboot doesn't reset it. This closes two failure modes:
@@ -356,11 +356,43 @@ wraps Preferences.h and is hardware-only (ESP32 NVS doesn't exist on the host).
 The adapter is thin and mechanical; its correctness is proved on real hardware
 at Stage 9.5 via power-cycle test.
 
-**Tests:** seven host tests, 1268 checks. New test
-`test_a_failed_commit_leaves_the_reservation_untouched` exercises the exact
-state-corruption case the module's safety property rests on: a failed flash
-write must not corrupt `reserved_up_to`, or an unsafely-handed value could
-reuse after reboot. Three mutations:
+**Tests:** seven host tests, 1268 checks.
+
+**The seventh test exists because mutation testing found a real hole in the
+first six** — worth recording in full, because it is the clearest example in
+this project of mutation testing earning its keep rather than confirming
+what was already believed. The original suite had six tests, all passing.
+Mutation A (advance `reserved_up_to` *before* confirming the flash write
+succeeded) is the single most security-critical mutation available against
+this module — it directly breaks the commit-before-use ordering the whole
+design rests on. **All six tests passed it. 1154 checks, 0 failures, exit
+code 0.**
+
+The reason is instructive: both fail-closed tests asserted on the *return
+value* of the failing call, and the mutant still returns `false` there. What
+it corrupts is the state left behind — `reserved_up_to` advanced to 200
+while flash still held 100 — and nothing looked at that. Concretely: the
+call *after* the failed one then sees `next_value` (100) below the bogus
+`reserved_up_to` (200) and hands out 100 with no commit at all; after a
+reboot flash still says 100, so the node emits 100 a second time. Same seq,
+same key, same counter block — the exact keystream reuse the module was
+written to prevent, reachable through one failed flash write.
+
+This is the same failure shape tk had specifically required testing for in
+8b.4 on the gateway side ("unknown node rejected *without state
+corruption*"): rejection correct, residue wrong. The lesson had been learned
+once and not carried across to the firmware side. Tests that check failures
+are *reported* are not the same as tests that check what a failure *leaves
+behind*.
+
+`test_a_failed_commit_leaves_the_reservation_untouched` closes it: after a
+failed commit, with the store still failing, a second `next()` must *also*
+fail — the correct code re-attempts the commit, the mutant hands out 100.
+It then lets the store recover, reboots, and asserts every value across both
+sessions is distinct, tying the mechanical assertion to the security
+property rather than stopping at "returned false".
+
+Three mutations, run against the completed seven-test suite:
 - **Mutation A** (advance `reserved_up_to` before checking store()): 3 failures
   — test caught state corruption leading to value reuse.
 - **Mutation B** (>= to > in rollover trigger): 7 failures — off-by-one breaks

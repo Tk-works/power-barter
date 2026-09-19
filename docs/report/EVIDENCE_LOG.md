@@ -40,7 +40,7 @@ and 3 are already written and are not duplicated here.
 | `evidence/supervisor_requirements.md` | Supervisor-imposed requirements and exclusions with timestamps; the Honours/Masters scope disagreement; demonstration acceptance criteria | Introduction/Scope, Methodology, Conclusion |
 | `evidence/hardware_and_procurement.md` | BOM against R2,000 budget, component choices with alternatives, sensor sizing, sampling strategy, load resistor calculation, safety notes | Methodology, Implementation, Appendices |
 | `evidence/communications_and_backend.md` | Packet format rationale, version history, cross-language verification, backend architecture with rejected alternatives, three defects found in review | Methodology, Implementation, Discussion |
-| `evidence/alternatives_considered.md` | Consolidated design options evaluated and rejected — blockchain, mesh networking, LoRaWAN, framework and database choices, FreeRTOS vs. interrupt, session/JWT, RBAC ordering, gateway crypto independence, gateway hosting | Methodology, Discussion, Future work |
+| `evidence/alternatives_considered.md` | Consolidated design options evaluated and rejected — blockchain, mesh networking, LoRaWAN, framework and database choices, FreeRTOS vs. interrupt, session/JWT, RBAC ordering, gateway crypto independence, gateway hosting; **#28–32 (2026-09-19): bridge validation, `seq` persistence strategy, PlatformIO test reporting, harness commit-vs-delete, bench node identity** | Methodology, Discussion, Future work |
 | `evidence/access_control_and_secured_telemetry.md` | F1 (auth), F2 (RBAC/scoping/audit), Stage 8b (gateway crypto mirror) — design decisions, defects found, mutation-testing tables, the gateway-hosting question | Methodology, Implementation, Discussion, a candidate Security chapter |
 | `evidence/stage2_toolchain_bringup.log` | Raw serial output: chip identity, PSRAM detection failure and fix, heap baseline | Results |
 | `evidence/stage3_spi_bringup.log` | Raw serial output: SX1278 register probe, failure case and success on two boards | Results |
@@ -71,7 +71,13 @@ Everything in this table is a real measurement with a traceable source.
 | Efficiency/fairness, normal grid | cost invariant to 8 s.f.; Jain 0.465 → 0.622 | commit `9358f95` |
 | Energy conservation check | exact to 1e-16 (1e-9 with battery lending) | commits `1f06d0c`, `3f67a5f` |
 | Cross-language packet agreement | byte fixture decoded identically by C++ and Python | commit `d0a8ef2` |
-| Total automated tests | 129 simulation + 57 backend/gateway + 54 native codec + 76 native crypto | various |
+| Total automated tests (as of 2026-09-11) | 129 simulation + 57 backend/gateway + 54 native codec + 76 native crypto | various |
+| Total automated tests (as of 2026-09-19) | 129 simulation + **230** backend/gateway + 54 native codec + 76 native crypto + **1268 native seq_store checks** | F1, F2, 8b, 9.1, 9.2 |
+
+Earlier counts are kept rather than overwritten: the growth is itself
+evidence of where verification effort went and when. Note the two rows count
+different things in one respect — the native suites report individual
+`CHECK` assertions, the Python suites report test functions.
 
 ---
 
@@ -86,6 +92,20 @@ worse answer (`25657d7`), the missing `soc_percent` on read (`ae0c602`), the
 board misidentification caught by a boot diagnostic (`553673b`), and three
 backend defects found by code review. None were found by luck; each was surfaced
 by a test, a cross-check, or a diagnostic written for the purpose.
+
+*Added 2026-09-19:* the strongest instance of this is one level up — mutation
+testing finding a hole in the **tests themselves**. Stage 9.2's first six
+tests all passed against a deliberately broken `seq_store` whose ordering
+violation would have caused AES-CTR keystream reuse after a single failed
+flash write. They asserted that failures were *reported* and never that the
+state a failure *left behind* was clean. A seventh test closed it. The same
+lesson had already been learned once on the gateway side at 8b.4 and not
+carried across — which is the more honest finding, and a better argument for
+mutation testing than any of the cases where it merely confirmed what was
+already believed. Two earlier instances point the same way: a test whose
+values could not have discriminated the property it claimed to test (8b.3,
+caught before the mutation was even run), and a fixture test proving what a
+round-trip test structurally could not (8b.1).
 
 **2. Negative results are recorded rather than quietly dropped.**
 Timing diversity did *not* fix the zero-trade problem. SLSQP was unsafe *even
@@ -117,36 +137,132 @@ everything above it had already been proven separately.
 
 ---
 
-## Current status (2026-09-19, Stage 9.2 complete)
+## Status history
 
-Full component set collected. Work completed since hardware access resumed:
+Entries accumulate, newest last. Earlier entries are **annotated in place**
+when an item is resolved rather than rewritten or deleted — the point of
+this section is the trail, not a snapshot. A claim that turned out to be
+wrong stays visible with the correction next to it, because how a position
+changed is itself report material.
 
-- **F1** (identity/auth) — ✅ 
-- **F2** (roles/scoping/audit, 4 sub-stages) — ✅
-- **Stage 8b** (gateway crypto mirror) — ✅ 
-- **Stage 9.1** (serial-to-HTTP bridge) — ✅ 16 tests, 0 failures
-- **Stage 9.2** (seq NVS persistence) — ✅ 1268 checks, 0 failures (7 tests, 3 mutations caught)
+---
 
-See `evidence/access_control_and_secured_telemetry.md` for F1/F2/8b detail;
-`FIRMWARE_ROADMAP.md` for Stage 9.1–9.2 full results. **Firmware resumes at
-Stage 9.3** (TX seals frames). Outstanding items:
+### 2026-09-19 (morning) — hardware access resumed
 
-- **`LORA_POWER_DBM` at 2** — proved reliable. Raise to 10 dBm on wall adapter
-  (not laptop USB) still pending. Full diagnosis: `build_failures_and_fixes.log`
-  entry 6.
-- **`PIN_LORA_DIO0` rewired 14 → 7** — deliberate, confirmed. Wiring rationale
-  writeup still pending.
-- **ICASA e.r.p./duty-cycle numeric limit** — still unconfirmed from primary
-  source, not blocking indoor work.
-- **Real per-node keys** — must be generated and placed in
-  `firmware/include/security_keys.h.example` (per node) and `gateway/
-  keys.json.example` (all nodes, gitignored) before Stage 9.3 can transmit.
-- **RX buffer size** — still 40 bytes (v2), needs resizing to 44 (v3) for
-  Stage 9.4.
-- **Gateway hosting discussion** — recorded in `evidence/
-  access_control_and_secured_telemetry.md` §4 and
-  `alternatives_considered.md` #26–27. WiFi relay + Pi host is the path
-  forward; still future work after Stage 9.5 completes.
+Full component set collected (INA219s, LoRa modules, MPPT, battery, buck
+regulators). Between the pause and now, F1 (identity/auth), F2
+(roles/scoping/audit, four sub-stages) and Stage 8b (gateway-side secured
+telemetry, hardware-free by design) were all completed — see
+`evidence/access_control_and_secured_telemetry.md` for the full record; that
+file supersedes this section's earlier note that Stage 8b "has not been
+started." Firmware work resumes at **Stage 9** (hardware-in-the-loop
+encrypted link), carrying forward:
+
+- **`LORA_POWER_DBM` is at 2**, proven reliable. A raise to 10 dBm failed
+  deterministically (TX timeout, RadioLib error -5) on laptop USB power;
+  reverting to 2 dBm on identical wiring immediately fixed it, isolating the
+  cause to current draw rather than a wiring fault. Full diagnosis:
+  `evidence/build_failures_and_fixes.log` entry 6. **Next action:** retry
+  10 dBm on a wall adapter or powered USB hub, not a laptop port.
+  — *Still open as of the evening entry below. Must stay at 2 for all of
+  Stage 9; retry it as a separate change afterwards, not concurrently.*
+- **`PIN_LORA_DIO0` moved 14 → 7**, deliberate, confirmed with tk during the
+  same troubleshooting session — exact wiring rationale still to be written
+  up now that hardware is accessible again. — *Still open.*
+- **ICASA e.r.p./duty-cycle numeric limit is still unconfirmed** from
+  primary source (`PACKET_FORMAT.md` §5.1) — independent of the above, and
+  not blocking indoor bench work. — *Still open.*
+- **Real per-node keys need generating** before Stage 9 can run —
+  `firmware/include/security_keys.h` (per node) and `gateway/keys.json`
+  (gateway side), both gitignored with committed `.example` templates.
+  — **RESOLVED 2026-09-19 evening** (Stage 9.3): generated for node 1,
+  both files written and verified to agree byte for byte.
+- **Two Stage 9 blockers found during design review, not yet fixed:**
+  firmware's `seq` counter was never made NVS-persistent despite the v2
+  wire-format design and the crypto test suite's own comments assuming it
+  was — now a blocker for both availability (a reboot looks like sustained
+  replay-rejection at the gateway) and confidentiality (counter-block reuse
+  under an unrotated key); and the RX node's receive buffer is sized for a
+  40-byte v2 frame, not the 44-byte v3 frame it will actually receive.
+  — **First half RESOLVED 2026-09-19 evening** (Stage 9.2). *Second half
+  (RX buffer) still open, now the blocker for Stage 9.4.*
+- **Gateway hosting discussed, not yet built:** laptop-always-on identified
+  as a real limitation (continuous draw plausibly 10–20% of a household's
+  daily PV generation); relay-plus-WiFi-buffering and a Raspberry Pi host
+  named as the path forward, ESP32-as-full-gateway and a Pi Pico both
+  considered and rejected. Full reasoning in
+  `evidence/access_control_and_secured_telemetry.md` §4 and
+  `evidence/alternatives_considered.md` #26–27. — *Still open; future work
+  after Stage 9.5, deliberately not before.*
+
+---
+
+### 2026-09-19 (evening) — Stages 9.1, 9.2, 9.3 complete
+
+Three sub-stages of Stage 9 landed, all hardware-free or build-only. Full
+per-stage detail in `FIRMWARE_ROADMAP.md`; the decisions are in
+`evidence/alternatives_considered.md` #28–32.
+
+- **9.1 — serial-to-HTTP bridge** (`gateway/bridge.py`). 16 tests, 0
+  failures; full suite 230. Deliberately performs no validation: a 3-byte
+  nonsense frame is forwarded rather than filtered, because duplicating the
+  backend's checks here would create a second implementation free to drift.
+  Two mutations caught, both guarding *design invariants* rather than
+  correctness — adding a plausible 44-byte length check broke exactly the
+  test asserting the bridge must not validate. Worth noting in the report: a
+  test that fails when someone *improves* the code is protecting a decision.
+- **9.2 — persisted `seq`** (`firmware/src/storage/seq_store.cpp`). 1268
+  checks, 0 failures. Reserve-ahead batching, N=100, committing the
+  high-water mark to flash *before* any value in that range is used.
+  **Mutation testing found a real gap in my own first test suite**: the
+  most security-critical mutation (advancing the reservation before
+  confirming the flash write) survived all six original tests, because they
+  asserted on the *return value* of a failed call and never on the state it
+  left behind — the same failure shape tk had insisted on testing for in
+  8b.4 ("rejected without state corruption"), not carried across to the
+  firmware side. A seventh test was added and the mutation then died. Three
+  mutations, 3 / 7 / 113 failures respectively.
+- **9.3 — TX seals before transmit**. Both environments build. Keys
+  generated with the .NET CSPRNG rather than the `Get-Random` in the
+  template's own comment, which is a general-purpose PRNG — the template
+  comment is now wrong and should be corrected. **Keyless-relay decision
+  verified by inspecting the compiled artifact** rather than asserted:
+  the key bytes appear in `node_tx/firmware.bin` and are absent from
+  `node_rx/firmware.bin`.
+
+**Measured/recorded this session:**
+
+| Item | Value |
+|---|---|
+| Firmware image, node_tx | 326,368 B (RAM 6.2%, flash 9.8%) |
+| Firmware image, node_rx | 316,688 B (RAM 6.2%, flash 9.5%) |
+| Host test suite, `seq_store` | 1268 checks, 0 failures |
+| Host test suite, `crypto` / `packet` | 76 / 54 checks, 0 failures |
+| Python suite, backend + gateway | 230 passed |
+
+**Corrections to earlier claims in this log:**
+
+- The headline **"290 ms measured airtime"** describes a **40-byte** frame.
+  From 9.3 onward the node transmits 44 bytes, so that figure no longer
+  describes what is on the air and must be re-measured at 9.5. It is left
+  in the results table above with this caveat rather than deleted, since it
+  is still the correct measurement for the frame size it was taken at.
+- `pio test -e native` had **never actually been run successfully** before
+  this session. The crypto suite's "76 checks" came from the manual `g++`
+  command in the test file's own header. The PlatformIO path was broken
+  (`test_build_src` defaults to `no`, so `src/` was never linked into test
+  binaries) and is now fixed. This does not invalidate the 76-check result
+  — same code, same tests, different runner — but the log previously
+  implied a verification route that did not work.
+
+**Open items carried into Stage 9.4:**
+
+- **RX receive buffer is still 40 bytes** and will truncate every 44-byte
+  frame. 9.3 is therefore *not bench-verifiable on its own*; 9.3 and 9.4
+  must be flashed and tested together.
+- `security_keys.h.example`'s key-generation comment still recommends
+  `Get-Random`. Not used for the real keys, but it should not stay there.
+- Everything marked *still open* in the morning entry above.
 
 ## Known gaps in this evidence log
 
@@ -185,3 +301,21 @@ Add to this as stages complete, rather than reconstructing later. The per-stage
 pattern that has worked: objective → reasoning → alternatives rejected →
 measured result → what it proves. Raw serial output and test runs go in
 `evidence/` verbatim; interpretation goes in the themed files.
+
+**Append, do not overwrite.** This is a running log, and the evolution of a
+position is evidence in its own right — a claim that changed, a figure that
+was superseded, a blocker that got resolved, an approach that was tried and
+abandoned. When something is no longer current, annotate it in place
+(*RESOLVED*, *superseded*, *still open*, *corrected*) rather than editing it
+away. A rewritten log reads tidier and is worth less: it cannot show an
+examiner how a decision was actually reached, only where it landed.
+
+This rule was added on 2026-09-19 after the opposite was done — the
+"hardware access resumed" status section was replaced wholesale with a
+compressed summary, losing the LoRa power-supply diagnosis detail, the DIO0
+rewiring note and the blocker explanations. They were restored from the
+prior version and the section restructured to accumulate. Two figures that
+are now stale are deliberately kept visible with their caveats rather than
+corrected in place: the 290 ms airtime measurement (correct for the 40-byte
+frame it was taken on, superseded by 44-byte frames from Stage 9.3) and the
+2026-09-11 test counts.
