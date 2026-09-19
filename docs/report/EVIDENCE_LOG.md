@@ -40,7 +40,8 @@ and 3 are already written and are not duplicated here.
 | `evidence/supervisor_requirements.md` | Supervisor-imposed requirements and exclusions with timestamps; the Honours/Masters scope disagreement; demonstration acceptance criteria | Introduction/Scope, Methodology, Conclusion |
 | `evidence/hardware_and_procurement.md` | BOM against R2,000 budget, component choices with alternatives, sensor sizing, sampling strategy, load resistor calculation, safety notes | Methodology, Implementation, Appendices |
 | `evidence/communications_and_backend.md` | Packet format rationale, version history, cross-language verification, backend architecture with rejected alternatives, three defects found in review | Methodology, Implementation, Discussion |
-| `evidence/alternatives_considered.md` | Consolidated design options evaluated and rejected — blockchain, mesh networking, LoRaWAN, framework and database choices, FreeRTOS vs. interrupt | Methodology, Discussion, Future work |
+| `evidence/alternatives_considered.md` | Consolidated design options evaluated and rejected — blockchain, mesh networking, LoRaWAN, framework and database choices, FreeRTOS vs. interrupt, session/JWT, RBAC ordering, gateway crypto independence, gateway hosting | Methodology, Discussion, Future work |
+| `evidence/access_control_and_secured_telemetry.md` | F1 (auth), F2 (RBAC/scoping/audit), Stage 8b (gateway crypto mirror) — design decisions, defects found, mutation-testing tables, the gateway-hosting question | Methodology, Implementation, Discussion, a candidate Security chapter |
 | `evidence/stage2_toolchain_bringup.log` | Raw serial output: chip identity, PSRAM detection failure and fix, heap baseline | Results |
 | `evidence/stage3_spi_bringup.log` | Raw serial output: SX1278 register probe, failure case and success on two boards | Results |
 | `evidence/stage5_lora_tx_airtime.log` | Raw serial output: first transmission, **290 ms measured airtime** with formula cross-check | Results |
@@ -116,10 +117,16 @@ everything above it had already been proven separately.
 
 ---
 
-## Current status (paused for hardware access, 2026-09-16)
+## Current status (hardware access resumed, 2026-09-19)
 
-Hardware work is paused here — tk is away from the boards. Resume point for
-whenever hardware is back:
+Full component set collected (INA219s, LoRa modules, MPPT, battery, buck
+regulators). Between the pause and now, F1 (identity/auth), F2
+(roles/scoping/audit, four sub-stages) and Stage 8b (gateway-side secured
+telemetry, hardware-free by design) were all completed — see
+`evidence/access_control_and_secured_telemetry.md` for the full record; that
+file supersedes this section's earlier note that Stage 8b "has not been
+started." Firmware work resumes at **Stage 9** (hardware-in-the-loop
+encrypted link), carrying forward:
 
 - **`LORA_POWER_DBM` is at 2**, proven reliable. A raise to 10 dBm failed
   deterministically (TX timeout, RadioLib error -5) on laptop USB power;
@@ -129,16 +136,27 @@ whenever hardware is back:
   10 dBm on a wall adapter or powered USB hub, not a laptop port.
 - **`PIN_LORA_DIO0` moved 14 → 7**, deliberate, confirmed with tk during the
   same troubleshooting session — exact wiring rationale still to be written
-  up once back at the hardware.
+  up now that hardware is accessible again.
 - **ICASA e.r.p./duty-cycle numeric limit is still unconfirmed** from
   primary source (`PACKET_FORMAT.md` §5.1) — independent of the above, and
   not blocking indoor bench work.
-- **Stage 8b (gateway-side Python crypto mirror) has not been started.**
-  This is pure software, no board needed — a reasonable candidate to pick
-  up either now or alongside backend work, since it lives in `gateway/`.
-- Backend/website work (next focus per tk) is fully hardware-independent —
-  see `evidence/communications_and_backend.md` for the existing
-  architecture walkthrough and the three defects already found in review.
+- **Real per-node keys need generating** before Stage 9 can run —
+  `firmware/include/security_keys.h` (per node) and `gateway/keys.json`
+  (gateway side), both gitignored with committed `.example` templates.
+- **Two Stage 9 blockers found during design review, not yet fixed:**
+  firmware's `seq` counter was never made NVS-persistent despite the v2
+  wire-format design and the crypto test suite's own comments assuming it
+  was — now a blocker for both availability (a reboot looks like sustained
+  replay-rejection at the gateway) and confidentiality (counter-block reuse
+  under an unrotated key); and the RX node's receive buffer is sized for a
+  40-byte v2 frame, not the 44-byte v3 frame it will actually receive.
+- **Gateway hosting discussed, not yet built:** laptop-always-on identified
+  as a real limitation (continuous draw plausibly 10–20% of a household's
+  daily PV generation); relay-plus-WiFi-buffering and a Raspberry Pi host
+  named as the path forward, ESP32-as-full-gateway and a Pi Pico both
+  considered and rejected. Full reasoning in
+  `evidence/access_control_and_secured_telemetry.md` §4 and
+  `evidence/alternatives_considered.md` #26–27.
 
 ## Known gaps in this evidence log
 

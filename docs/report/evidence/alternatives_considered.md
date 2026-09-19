@@ -228,3 +228,228 @@ purchased. Trade-off recorded: the fan's decaying inrush transient (~30 ms) had
 been the test case justifying the INA219 sampling strategy; switching an LED
 gives a sharp step-change transient instead — a different but equally valid test
 of sampling responsiveness.
+
+---
+
+## 15. Session authentication vs. JWT
+
+**Chosen:** server-side sessions in HttpOnly/Secure/SameSite cookies.
+**Rejected:** the JWT-in-`localStorage` pattern common FastAPI tutorials default
+to.
+
+A JWT cannot be revoked before its own expiry without a server-side blocklist —
+at which point the statelessness JWT is chosen for has already been given up.
+`localStorage` is also readable by any script running on the page, the wrong
+place to hold a credential on a system that will eventually render
+user-supplied content. A session row the server can delete is revocable
+immediately; F2.3's WebSocket revalidation later depends on exactly that
+property. Full reasoning: `FRONTEND_ARCHITECTURE.md` §10.2.
+
+---
+
+## 16. Password hashing: Argon2id vs. bcrypt/PBKDF2
+
+**Chosen:** Argon2id via `argon2-cffi`, with PBKDF2-HMAC-SHA256 (stdlib) as a
+genuinely tested fallback rather than a documented-but-unused option.
+
+Argon2id is memory-hard, so GPU/ASIC attacks gain comparatively little —
+OWASP's first recommendation. The fallback means the backend still runs and
+can upgrade old hashes on login even without the optional dependency present,
+which is what gives the upgrade-on-login path something real to upgrade from.
+Session tokens deliberately use a *fast* hash (SHA-256) instead, for the
+opposite reason: a token is 32 bytes of generated entropy, not a human-chosen
+secret, so slow hashing buys nothing and the two choices only look
+inconsistent if the reasoning for each is not stated together.
+
+---
+
+## 17. CSRF defence: double-submit cookie vs. synchronizer token
+
+**Chosen:** double-submit cookie.
+
+Matches the project's session-cookie model without needing server-side storage
+of a second per-form token. Verified by mutation test (disabling the check
+broke both CSRF tests) rather than merely asserted to work.
+
+---
+
+## 18. Authorization-before-existence ordering (403 before 404)
+
+**Chosen:** authorization check runs before the resource-existence check on
+every scoped telemetry endpoint (F2.2).
+**Rejected:** the more common REST convention of checking existence first.
+
+Checking existence first would let an authenticated member distinguish
+"`node_id` exists but isn't mine" (403) from "`node_id` does not exist" (404)
+by probing values — leaking the shape of the community's node topology to a
+caller with no legitimate reason to know it. Chosen and defended explicitly
+as a departure from convention, not adopted as an unexamined default.
+
+---
+
+## 19. WebSocket authorization: inverted per-broadcast lookup vs. per-subscriber lookup
+
+**Chosen:** one household-ownership lookup per broadcast frame, tested
+in-memory against every subscriber.
+**Rejected:** the more obvious per-subscriber lookup ("which nodes may this
+user read?"), which costs one database query per subscriber per frame.
+
+**Also rejected:** caching the node→household mapping to avoid even the
+per-frame lookup. The two staleness directions are asymmetric — a cache
+missing a newly-bound node costs a moment of unavailability, but a cache
+still holding a *removed* node keeps leaking data to someone no longer
+entitled to it, and node removal (a household leaving the community) is
+exactly the highest-stakes moment for that failure mode. The query is cheap
+enough that the cache was judged not worth the asymmetric risk.
+
+---
+
+## 20. WebSocket session revalidation: never vs. per-frame vs. timer
+
+**Chosen (tk's call among three explicitly weighed options):** re-validate
+each subscriber's session on a 30-second timer.
+
+A socket authenticated only at handshake would silently exempt itself from
+F1's immediate-revocation guarantee — a logged-out user's dashboard would
+keep streaming indefinitely. Re-validating on every frame closes that gap but
+reintroduces the exact per-subscriber query the inverted design (#19) had just
+removed. The timer is the middle option: one query per connection per interval
+rather than per frame, with the resulting guarantee stated precisely — a
+revoked session stops receiving live data within 30 seconds, not immediately.
+
+---
+
+## 21. Audit logging scope: targeted reads only vs. also logging community-wide reads
+
+**Chosen (tk's call):** log only manager reads that single out one household
+(`/telemetry/history`, `/telemetry/daily` with a `node_id`).
+**Rejected:** also logging `/telemetry/latest` and `/ws/live`, which are
+inherently community-wide for a manager.
+
+A community-wide read is the entire point of an operations view; logging it
+would produce entries saying nothing beyond "manager viewed everyone, again,"
+and for the WebSocket specifically would mean thousands of rows per hour for
+the duration of one connection. **Stated limitation, not hidden:** the log
+proves no *targeted historical query* went unlogged; it does not prove no
+observation occurred at all — a manager can watch the live feed indefinitely
+and leave no targeted-query trail.
+
+---
+
+## 22. Gateway-side cryptography: independent Python implementation vs. porting the firmware's C++
+
+**Chosen:** an independent implementation using pyca/cryptography.
+**Rejected:** translating `firmware/src/crypto/aes128.cpp`/`cmac.cpp` into
+Python. **This entry deserves the same weight as #1 (blockchain)** — it is
+the single most defensible decision in the secured-telemetry stage, and the
+one most likely to be probed in a viva.
+
+A line-by-line translation would inherit any defect already present in the
+C++ (a transposed substitution-box entry, an off-by-one in the key schedule),
+and the committed cross-check fixture would then pass with both
+implementations confidently wrong together. Testing an implementation against
+a translation of itself proves the translation was accurate, not that either
+side is cryptographically correct. Using an established, audited library
+means agreement between the two sides is evidence of correctness rather than
+evidence of common ancestry. Demonstrated concretely by mutation testing: a
+defect in the counter-block construction was invisible to the round-trip
+test (which only checks the Python side against itself) and caught only by
+the firmware-fixture cross-check.
+
+---
+
+## 23. Secured-frame dispatch: version byte vs. frame length
+
+**Chosen (tk's correction to an earlier draft):** dispatch to the v3
+unsealing path on the frame's own version byte.
+**Rejected:** dispatching on `len(raw) == 44`, the original implementation.
+
+Length-based dispatch happens to be correct today — v2 is fixed at 40 bytes,
+v3 at 44 — but that is an incidental property of the current wire format, not
+what the protocol itself uses to mean "this is a secured frame." Dispatching
+on the version field stays correct independently of what future frame shapes
+might exist; dispatching on length would have relied on a coincidence no
+specification guarantees. Length is still checked, but as a validation of a
+frame already identified as v3, not as the means of identifying it.
+
+---
+
+## 24. Secured-frame key failure: request-time vs. startup-time rejection
+
+**Chosen (tk's call, reviewed and confirmed):** a missing or invalid
+`gateway/keys.json` is rejected at request time — a v3 frame arriving with no
+keys configured returns a clear error, while the backend itself starts
+normally.
+**Rejected:** refusing to start the backend at all without valid keys.
+
+Coupling the availability of the entire backend — dashboard, synthetic
+replay, F1/F2's authentication and scoping layers — to whether production
+key material happens to be configured would break unrelated functionality
+during ordinary development, when real keys frequently are not yet present.
+**The invariant that must hold regardless:** missing key configuration may
+prevent secured traffic from being processed, but must never cause it to fall
+back to being processed as though trusted. No default key, no permissive
+fallback — verified by test, not just stated.
+
+---
+
+## 25. Replay window interface: atomic accept() vs. separate check()/update()
+
+**Chosen:** one method, `accept(node_id, seq)`, that checks and updates in a
+single call.
+**Rejected:** separate `check()` and `update()` methods.
+
+A sequence number is attacker-controlled until the frame's authentication tag
+has verified it. Two separate methods would let a caller check a frame
+correctly and then omit the update, or update from a frame never actually
+checked — the second of which is precisely the denial-of-service the
+verify-before-replay-check ordering (#24's companion property) exists to
+prevent. Making the two operations inseparable removes the chance to
+sequence them wrongly.
+
+---
+
+## 26. Gateway architecture: dumb relay vs. ESP32 as full security gateway
+
+**Chosen:** the LoRa receiver node remains a relay holding no cryptographic
+keys; verification, decryption and replay checking stay at the Python
+backend.
+**Rejected:** giving the receiving ESP32 every node's keys and having it
+verify/decrypt before forwarding.
+
+An ESP32 holding every node's keys turns the single most physically exposed
+device in the system — likely mounted somewhere central and unattended — into
+a community-wide key breach if compromised, the opposite of the per-node key
+separation already built (#25's companion, and `SECURITY.md` §3's key
+separation). It would also duplicate the replay-window and verification logic
+in a second implementation that could drift from the tested Python one — the
+same class of risk #22 was built to eliminate. A relay that forwards opaque
+sealed bytes it cannot read keeps authentication end-to-end from sensing node
+to backend regardless of what happens to the relay itself.
+
+---
+
+## 27. Gateway hosting: laptop vs. Raspberry Pi vs. ESP32
+
+**Chosen for the prototype:** the manager's laptop, as already documented in
+`communications_and_backend.md` §6.1 and confirmed by Simon at Meeting 4.
+**Identified as a limitation, not yet acted on:** continuous laptop operation
+at 20–40 W is 500 Wh–1 kWh/day, plausibly 10–20% of a single household's
+daily PV generation — an awkward number in a project premised on supply
+scarcity, and one an examiner could reasonably raise unprompted.
+**A Raspberry Pi** (Zero 2 W or similar, ~3–5 W, running the existing Python
+backend unchanged) is named as the deployment answer rather than built now.
+**A Pi Pico was also considered and ruled out for either role:** it cannot
+run the backend (RP2040 microcontroller, no Linux, no CPython), and adopting
+it as the relay would mean re-doing Stages 2/3/5/6 (toolchain, SPI, TX, link)
+on a less capable part than the ESP32-S3 already proven, for no offsetting
+benefit.
+
+The always-on requirement and the key-separation decision (#26) are
+independent: WiFi transport alone does not remove the requirement (a frame
+POSTed while the backend is offline is simply lost), but WiFi combined with
+in-flash buffering of *sealed* frames — still holding no keys — would make an
+always-on laptop genuinely optional. Recommended as the step after Stage 9,
+not before it: Stage 9's goal is proving the secured link works over a real
+radio, and adding WiFi at the same time would introduce a variable without
+making that demonstration more convincing.

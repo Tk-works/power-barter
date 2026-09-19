@@ -173,6 +173,19 @@ physical devices*, not a claim that coordination logic runs on the ESP32 — an
 ESP32 cannot run FastAPI and SQLite. The project's own documentation states this
 carefully and the report should preserve that phrasing.
 
+**Revisited 2026-09-19, not yet acted on.** The always-on-laptop assumption
+behind this section was examined for the first time when tk asked whether the
+laptop must run continuously and whether the ESP32 could be the gateway
+instead. Continuous draw (20–40 W) is plausibly 10–20% of a single household's
+daily PV generation — worth stating as a self-identified limitation in a
+project premised on supply scarcity. ESP32-as-full-gateway was rejected (it
+cannot run this stack, and it would concentrate every node's keys on the most
+physically exposed device); a WiFi-connected relay with in-flash buffering of
+*sealed* frames, and a Raspberry Pi as the eventual always-on host, were
+identified as the path forward instead, not yet built. Full reasoning:
+`evidence/access_control_and_secured_telemetry.md` §4,
+`evidence/alternatives_considered.md` #26–27.
+
 ### 6.2 Data path
 
 ```
@@ -321,9 +334,11 @@ from byte count alone.
 
 | Item | Status |
 |---|---|
-| Gateway-side Python crypto mirror + replay-window check (Stage 8b) | Not started; fixture ready |
-| Backend auth / TLS / CORS tightening | Not started |
-| The three defects in §6.5 | Identified, not fixed |
+| Gateway-side Python crypto mirror + replay-window check (Stage 8b) | **Done, 2026-09-19** — see `evidence/access_control_and_secured_telemetry.md` §3 |
+| Backend authentication / RBAC scoping (F1, F2) | **Done, 2026-09-16/17** — see `evidence/access_control_and_secured_telemetry.md` §1–2. TLS/CORS-for-production still open |
+| The three defects in §6.5 | Defect 1 (dual locks) fixed — `IngestService` now takes the shared `app.state.db_lock` explicitly rather than creating its own. Defect 3 (no migrations) fixed — `PRAGMA user_version` migrations, now at schema v4. Defect 2 (synthetic/real provenance) predates this period — the `source` column (`SOURCE_REAL`/`SOURCE_SYNTHETIC`) was already in place by migration 2 |
+| `/ingest/frame` unauthenticated at the HTTP layer | Still open — see `access_control_and_secured_telemetry.md` §5 |
+| Gateway hosting: laptop always-on | Identified as a limitation 2026-09-19, not yet built — see §6.1 above |
 | 60 s TX cadence vs supervisors' 2–10 min guidance | Not reconciled |
 | 433 MHz ICASA duty-cycle limit | **Unverified** — `PACKET_FORMAT.md` §5's original table assumed 868 MHz ISM rules |
 | Airtime table recompute across all spreading factors | Only SF9 measured (290 ms) |
