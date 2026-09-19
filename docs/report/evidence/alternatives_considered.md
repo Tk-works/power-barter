@@ -585,3 +585,45 @@ Stage 6 and Stage 9 serial logs in the report refer to the same physical node
 by two different identifiers, for no benefit beyond matching a template's
 placeholder. The template keeps 4242 precisely because it is obviously not a
 real deployment id.
+
+---
+
+## 33. Relay receive buffer: sized by the protocol vs. sized by the radio
+
+**Chosen:** `radio::MAX_PACKET_SIZE` (255 bytes, the SX1278's LoRa maximum),
+pinned to RadioLib's own constant by a `static_assert` in `radio.cpp`.
+**tk's call**, after both options were put with costs.
+**Rejected:** `crypto::SECURED_SIZE` (44) — exactly the current frame.
+
+The rejected option is the obvious one, and was in fact how this stage was
+originally scoped in the roadmap ("resize the buffer to 44"). Two arguments
+against it.
+
+First, it contradicts the architecture already committed to. The relay holds
+no keys (#26) and performs no validation (#28) precisely so that it need not
+understand the protocol — but a buffer sized to the protocol's current frame
+*is* protocol knowledge, and a v4 frame of any other size would require
+reflashing every relay in the field. Sizing by what the radio can physically
+deliver puts the seam in before it is needed.
+
+Second, and only discovered while designing this stage: `radio::receive()`
+truncates **silently**. A packet exceeding the caller's buffer is clamped to
+`max_len` and still returns success, with `out_len == max_len` —
+indistinguishable from a genuine packet of that length. At 44 bytes the
+buffer would be exactly right today and would become silently wrong on any
+future format growth, producing frames that arrive looking valid and fail
+authentication at the gateway with nothing to indicate why. A 255-byte buffer
+makes truncation unreachable, since no LoRa packet can exceed it, so
+`out_len` is always the true length.
+
+**Cost of the chosen option, stated plainly:** 211 bytes of RAM on a node
+using 6.2% of 320 KB, and the relay forwards oversized junk frames to the
+gateway rather than dropping them locally. The second is not really a cost —
+it is the same forward-and-let-the-backend-decide contract #28 already
+established, and LoRa's CRC filters most noise before it reaches this point.
+
+The truncation behaviour itself is now documented in `comms/radio.h` rather
+than left for the next person to rediscover. Note that no test would have
+caught it: the function does exactly what its code says. It was the silence
+that was wrong, and only reading it with a specific question in mind
+surfaced that.

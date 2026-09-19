@@ -86,16 +86,32 @@ def test_parses_a_well_formed_frame_line():
 def test_non_frame_lines_are_ignored_silently():
     """The RX node's banner and log output share this serial port. These
     are not errors - returning None rather than raising is what keeps them
-    out of the error count."""
+    out of the error count.
+
+    These strings are sampled from what the relay firmware actually prints
+    (firmware/src/main.cpp, NODE_ROLE_RX), not invented. They were updated
+    at Stage 9.4: the old sample was "RX  40 bytes, decode FAILED
+    (expected 40)", which the firmware stopped emitting when the RX role
+    stopped decoding - leaving the test guarding against a string nothing
+    produced."""
     for line in [
         "",
         "\n",
         "========================================",
         "Power Barter - sensing node",
+        "Stage 9: LoRa relay node (no keys, no decode)",
         "Radio init OK. Listening...",
-        "RX  40 bytes, decode FAILED (expected 40)",
+        "Role       : relay - forwards opaque bytes, decides nothing",
+        "Buffer     : 255 bytes (radio maximum, not frame size)",
+        # The banner line that documents the frame format mentions PBF but
+        # does not begin with it. Included deliberately: prefix matching is
+        # on the first whitespace-separated token, not a substring search,
+        # and this line is the closest thing the firmware prints to a trap
+        # for getting that wrong.
+        "Emitting   : PBF <hex> <rssi> <snr>  (see gateway/bridge.py)",
+        "RX  44 bytes  rssi=-61.5dBm snr=9.8dB  heap=20204 (+0 from boot)  reset=power-on",
     ]:
-        assert parse_line(line) is None
+        assert parse_line(line) is None, f"should have been ignored: {line!r}"
 
 
 def test_frame_line_with_bad_hex_raises_rather_than_being_ignored():

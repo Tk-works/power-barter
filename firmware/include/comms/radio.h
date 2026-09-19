@@ -35,6 +35,24 @@ enum class Status {
     ReceiveFailed,
 };
 
+// Largest packet the radio can deliver in LoRa mode. Exposed here so a
+// caller can size a receive buffer that cannot be overrun by anything the
+// radio is physically capable of handing it, without needing RadioLib's
+// own headers - this file is the whole abstraction boundary, and a caller
+// reaching past it for one constant would breach that for no good reason.
+//
+// This matters to the relay specifically. receive() below truncates
+// silently when a packet exceeds the caller's buffer (see its note), so a
+// buffer sized to the *current protocol* rather than to the *radio* turns
+// any future frame-format growth into frames that arrive looking valid and
+// fail authentication at the gateway with nothing to indicate why. A relay
+// sized by this constant keeps working across format changes it knows
+// nothing about, which is the entire point of it being a relay.
+//
+// Pinned against RadioLib's own value by a static_assert in radio.cpp, so
+// the two cannot drift apart silently.
+static const size_t MAX_PACKET_SIZE = 255;
+
 // Configures SPI, resets and initialises the SX1278 via RadioLib, and
 // applies the parameters in config.h. Call once from setup().
 Status init();
@@ -51,7 +69,12 @@ Status start_receive();
 // Non-blocking - safe to call every loop() iteration. Returns true and
 // fills buf/out_len if a packet has arrived since the last call (and
 // re-arms receive mode for the next one); returns false otherwise.
-// `max_len` must be at least PACKET_SIZE for a well-formed frame to fit.
+//
+// TRUNCATION IS SILENT. A packet longer than `max_len` is clamped to
+// `max_len` bytes and still reported as success, with out_len == max_len -
+// indistinguishable from a genuine packet of exactly that length. Callers
+// that cannot tolerate that ambiguity should size their buffer to
+// MAX_PACKET_SIZE above, which no LoRa packet can exceed.
 bool receive(uint8_t *buf, size_t max_len, size_t &out_len);
 
 // Valid only immediately after receive() returns true - RadioLib updates

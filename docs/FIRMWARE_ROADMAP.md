@@ -477,11 +477,77 @@ nothing. Also note the previously measured **290 ms airtime was for a
 40-byte frame** — 44 bytes will be longer, so that headline figure needs
 re-measuring at 9.5 rather than being carried forward.
 
-### Stage 9.4 — RX node becomes a pure relay 🔴 Not started
+### Stage 9.4 — RX node becomes a pure relay ✅
 
-Modify `src/main.cpp` RX role and the radio RX buffer size to match v3 (44
-bytes, not 40). Stop attempting local decode; emit `PBF <hex> <rssi> <snr>`
-lines matching the bridge's expected format.
+**Result (2026-09-19):** both environments build. Not yet radio-verified —
+that is 9.5.
+
+**Found while designing it, not by testing:** `radio::receive()` truncates
+**silently**. A packet longer than the caller's buffer is clamped to
+`max_len` and still reported as success, with `out_len == max_len` —
+indistinguishable from a genuine packet of exactly that length. The
+original plan for this stage was simply "resize the buffer 40 → 44", which
+would have worked while hiding this. A 44-byte frame arriving in the old
+40-byte buffer would not have errored; it would have handed up 40 plausible
+bytes that fail their MAC at the gateway with nothing to indicate why. The
+behaviour is now documented in `radio.h` rather than left to be
+rediscovered.
+
+**Buffer sized by the radio, not the protocol** (tk's call, option B of
+two). `radio::MAX_PACKET_SIZE = 255` added to `comms/radio.h` and pinned to
+RadioLib's own `RADIOLIB_SX127X_MAX_PACKET_LENGTH` by a `static_assert` in
+`radio.cpp` — the one file where both values are visible, so the only place
+the claim can be checked, and callers still need no RadioLib headers.
+
+Rejected: sizing the buffer at `crypto::SECURED_SIZE` (44). A relay that
+knows the protocol's frame size is not protocol-agnostic — a future v4
+frame of any other size would need the relay reflashed, which cuts against
+the reason it holds no keys and performs no validation (#26, #28). Sizing
+by what the radio can physically deliver also makes truncation unreachable,
+since no LoRa packet can exceed 255. Cost: 211 bytes of RAM on a node using
+6.2% of 320 KB, and the relay forwards oversized junk to the gateway rather
+than dropping it — consistent with the bridge's existing
+forward-and-let-the-backend-decide contract.
+
+**What the role no longer does.** `powerbarter::decode()` is gone. It had
+been dead since 9.3 — the relay holds no keys, so a v3 frame is
+undecodable, and that path could only ever print "decode FAILED". The
+diagnostic line now reports strictly what a keyless relay can know: byte
+count, RSSI/SNR, heap. No node id, no `seq` — those live inside a frame it
+cannot read. `crypto/`, `security_keys.h` and `storage/` includes are all
+scoped into the TX block, so the relay is defined by what it cannot reach
+as much as by what it does.
+
+**Format contract verified without hardware.** The relay's exact formatting
+code was compiled standalone and its output fed to `bridge.py`'s
+`parse_line`:
+
+| Case | Result |
+|---|---|
+| Real 44-byte sealed frame | 44 bytes, rssi −61.5, snr 9.8 |
+| 1-byte runt | 1 byte, parsed |
+| 255-byte maximum frame | 255 bytes, parsed |
+| Zero-valued metrics | 44 bytes, rssi 0.0, snr 0.0 |
+
+The sealed frame survives format→parse byte-identical and still verifies
+under the real keys afterwards. The 255-byte case only parses because of
+the buffer decision above.
+
+**Stale test data found and fixed — and it mattered.**
+`test_bridge.py`'s "lines the bridge must ignore" list contained
+`"RX  40 bytes, decode FAILED (expected 40)"`, sampled from firmware that
+no longer exists. Replaced with lines the new relay actually prints,
+including the banner line `"Emitting   : PBF <hex> <rssi> <snr>  (see
+gateway/bridge.py)"` — which *mentions* `PBF` without beginning with it.
+
+That addition was mutation-tested rather than assumed useful. Changing
+`parse_line`'s prefix check from `parts[0] != FRAME_PREFIX` to a substring
+test (`FRAME_PREFIX not in line`) is a plausible refactor. Against the
+**old** ignore list it survived: 16 passed, broken code, no signal. Against
+the new list it dies on exactly that banner line, which gets treated as a
+frame whose `parts[1]` is `":"`. Updating test data to match reality is
+usually filed as housekeeping; here it converted a surviving mutation into
+a killed one.
 
 ### Stage 9.5 — Bench bring-up and demo artifact 🔴 Not started
 

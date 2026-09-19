@@ -259,10 +259,73 @@ per-stage detail in `FIRMWARE_ROADMAP.md`; the decisions are in
 
 - **RX receive buffer is still 40 bytes** and will truncate every 44-byte
   frame. 9.3 is therefore *not bench-verifiable on its own*; 9.3 and 9.4
-  must be flashed and tested together.
+  must be flashed and tested together. — **RESOLVED** in the 9.4 entry
+  below, though the underlying truncation behaviour turned out to be worse
+  than "the buffer is too small" — see there.
 - `security_keys.h.example`'s key-generation comment still recommends
   `Get-Random`. Not used for the real keys, but it should not stay there.
+  — *Still open.*
 - Everything marked *still open* in the morning entry above.
+
+---
+
+### 2026-09-19 (late) — Stage 9.4 complete, relay is keyless and protocol-blind
+
+Both firmware environments build. Nothing radio-verified yet; that is 9.5.
+
+**A latent defect found by reading, not by testing.** `radio::receive()`
+truncates **silently** — a packet longer than the caller's buffer is
+clamped and still reported as success, with `out_len == max_len`,
+indistinguishable from a genuine packet of that length. The planned work
+for this stage was "resize the buffer 40 → 44", which would have worked
+while leaving this in place. The failure it was about to cause: a 44-byte
+frame into the old 40-byte buffer produces no error at all, just 40
+plausible bytes that fail their MAC at the gateway with nothing anywhere
+indicating truncation. Now documented in `comms/radio.h`. Worth the report:
+the bug was not in code anyone wrote this week, and no test would have
+caught it, because the function does exactly what it says — it was the
+*silence* that was wrong.
+
+**Design decision (tk's call):** the relay's receive buffer is sized by
+what the radio can deliver (`radio::MAX_PACKET_SIZE = 255`, pinned to
+RadioLib's constant by `static_assert`) rather than by the current frame
+size. A relay that knows the protocol's frame size is not protocol-blind,
+and would need reflashing for any future format change. Full reasoning and
+the rejected alternative in `alternatives_considered.md` #33.
+
+**Stale test data was hiding a live mutation.** `test_bridge.py` listed
+`"RX  40 bytes, decode FAILED (expected 40)"` among lines the bridge must
+ignore — sampled from firmware that 9.3 had already made obsolete.
+Replacing it with lines the new relay actually prints included the banner
+line that *mentions* `PBF` without starting with it. Mutating
+`parse_line`'s prefix check into a substring test then behaved as follows:
+
+| Test data | Result against the mutation |
+|---|---|
+| Pre-9.4 ignore list | **16 passed** — mutation survives, no signal |
+| Post-9.4 ignore list | **1 failed** — dies on the banner line |
+
+Recorded because the usual framing of this work is housekeeping. It was
+not: the test data *was* the coverage, and refreshing it against reality
+turned a surviving mutation into a killed one. This is the third instance
+in this project of a test that looked fine being unable to discriminate the
+property it claimed to test (after 8b.3's replay-window values and 9.2's
+six-test suite), which is now enough of a pattern to say something in the
+report about test data drifting away from the system it samples.
+
+**Open items carried into Stage 9.5 (the first step needing the radio):**
+
+- Flash both nodes and confirm a real over-the-air exchange. Everything up
+  to this point is verified only in software.
+- **`LORA_POWER_DBM` must stay at 2** for all of 9.5 — it is the known-good
+  baseline. Retry 10 dBm on a wall adapter as a *separate* change
+  afterwards, never concurrently with bench bring-up.
+- **Re-measure airtime at 44 bytes.** The 290 ms figure is for 40 bytes and
+  no longer describes what is transmitted.
+- Confirm NVS `seq` persistence on real hardware by power-cycling the TX
+  node — the one part of Stage 9.2 that host tests structurally could not
+  reach (`storage/seq_store_nvs.cpp`).
+- `security_keys.h.example`'s `Get-Random` comment, still open from above.
 
 ## Known gaps in this evidence log
 

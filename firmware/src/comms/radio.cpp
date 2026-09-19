@@ -5,6 +5,13 @@
 
 #include "config.h"
 
+// radio.h publishes MAX_PACKET_SIZE so callers need not include RadioLib.
+// This is the one place both values are visible, so it is the only place
+// the claim can be checked - without it, a RadioLib upgrade that changed
+// the limit would leave our constant quietly wrong.
+static_assert(radio::MAX_PACKET_SIZE == RADIOLIB_SX127X_MAX_PACKET_LENGTH,
+              "radio::MAX_PACKET_SIZE no longer matches RadioLib's SX127x limit");
+
 namespace radio {
 
 namespace {

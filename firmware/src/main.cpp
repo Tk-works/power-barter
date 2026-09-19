@@ -23,8 +23,9 @@
 #include "comms/radio.h"
 #include "config.h"
 #include "powerbarter_packet.h"
-#include "storage/seq_store.h"
-#include "storage/seq_store_nvs.h"
+// Role-specific headers (crypto, keys, sequence storage) are included
+// inside their role's block below rather than here. The relay is defined
+// as much by what it cannot reach as by what it does.
 
 #if !defined(NODE_ROLE_TX) && !defined(NODE_ROLE_RX)
 #error "Define NODE_ROLE_TX or NODE_ROLE_RX - build via the node_tx or node_rx PlatformIO environment, not seeed_xiao_esp32s3 directly."
@@ -75,6 +76,8 @@ static void print_common_banner(const char *stage_title) {
 // leak.
 #include "crypto/secure_frame.h"
 #include "security_keys.h"
+#include "storage/seq_store.h"
+#include "storage/seq_store_nvs.h"
 
 #if !POWERBARTER_KEYS_CONFIGURED
 #error "No real keys. Copy include/security_keys.h.example to include/security_keys.h, replace both key arrays with random bytes, and set POWERBARTER_KEYS_CONFIGURED to 1. See docs/SECURITY.md section 3."
@@ -222,13 +225,44 @@ void loop() {
 }
 
 #elif defined(NODE_ROLE_RX)
-// --- RX role: new at Stage 6 ----------------------------------------------
+// --- RX role: relay only (Stage 6 receiver, made keyless at Stage 9.4) ----
+//
+// This node does not decode, decrypt, verify or store anything. It hears a
+// packet and prints the bytes. Everything that decides whether those bytes
+// mean anything happens at the gateway, which is the only place holding
+// keys (docs/report/evidence/alternatives_considered.md #26).
+//
+// Note what is NOT included here: crypto/secure_frame.h, security_keys.h,
+// storage/seq_store.h. Stage 6's version of this role called
+// powerbarter::decode() and printed the fields; that became impossible at
+// Stage 9.3, when the TX node started sealing, and removing it is most of
+// what this stage is. Confirmed by inspection rather than assumed - the key
+// bytes appear in node_tx/firmware.bin and are absent from
+// node_rx/firmware.bin.
+//
+// Output contract with gateway/bridge.py:
+//
+//     PBF <hex> <rssi> <snr>
+//
+// Anything not starting with PBF is ignored by the bridge, which is why the
+// human-readable diagnostic line below is safe to keep alongside it.
+
+// Hex text for a maximum-size packet, plus the terminating NUL. Sized off
+// the radio's limit rather than the protocol's frame size for the same
+// reason the receive buffer is - see comms/radio.h.
+static const size_t HEX_BUF_SIZE = radio::MAX_PACKET_SIZE * 2 + 1;
 
 void setup() {
     Serial.begin(115200);
     delay(2000);
     heap_at_boot = ESP.getFreeHeap();
-    print_common_banner("Stage 6: LoRa RX node");
+    print_common_banner("Stage 9: LoRa relay node (no keys, no decode)");
+
+    Serial.println("Role       : relay - forwards opaque bytes, decides nothing");
+    Serial.printf("Buffer     : %u bytes (radio maximum, not frame size)\n",
+                  (unsigned)radio::MAX_PACKET_SIZE);
+    Serial.println("Emitting   : PBF <hex> <rssi> <snr>  (see gateway/bridge.py)");
+    Serial.println("----------------------------------------");
 
     radio::Status status = radio::init();
     if (status != radio::Status::Ok) {
@@ -250,7 +284,11 @@ void setup() {
 }
 
 void loop() {
-    uint8_t buf[powerbarter::PACKET_SIZE];
+    // Sized to what the radio can deliver, not to what the protocol
+    // currently is. A 44-byte frame into a 40-byte buffer would have been
+    // truncated silently and arrived at the gateway looking like a valid
+    // short frame that inexplicably fails its MAC - see radio::receive().
+    uint8_t buf[radio::MAX_PACKET_SIZE];
     size_t len = 0;
 
     if (radio::receive(buf, sizeof(buf), len)) {
@@ -258,28 +296,29 @@ void loop() {
         float rssi = radio::rssi();
         float snr = radio::snr();
 
-        powerbarter::Telemetry t;
-        if (len == powerbarter::PACKET_SIZE && powerbarter::decode(buf, len, t)) {
-            Serial.printf(
-                "RX  node=%u seq=%4u  v_bus=%.2fV v_pv=%.2fV i_pv=%.2fA i_batt=%.2fA i_load=%.2fA"
-                "  rssi=%.1fdBm snr=%.1fdB  heap=%u (%+d from boot)  reset=%s\n",
-                (unsigned)t.node_id, (unsigned)t.seq,
-                powerbarter::volts(t.v_bus_mv), powerbarter::volts(t.v_pv_mv),
-                powerbarter::amps(t.i_pv_ca), powerbarter::amps(t.i_batt_ca),
-                powerbarter::amps(t.i_load_ca),
-                rssi, snr,
-                (unsigned)heap_now, (int)((int32_t)heap_now - (int32_t)heap_at_boot),
-                reset_reason_text(esp_reset_reason()));
-        } else {
-            // Wrong length or unrecognised version - could be noise, a
-            // different device on the same frequency, or a real bug.
-            // Printed rather than silently dropped, since at this stage
-            // any such frame is worth looking at directly.
-            Serial.printf(
-                "RX  %u bytes, decode FAILED (expected %u)  rssi=%.1fdBm snr=%.1fdB  reset=%s\n",
-                (unsigned)len, (unsigned)powerbarter::PACKET_SIZE, rssi, snr,
-                reset_reason_text(esp_reset_reason()));
+        // Diagnostic line, for a human watching the serial monitor. The
+        // bridge ignores it (no PBF prefix). It deliberately reports only
+        // what a keyless relay can actually know: how many bytes arrived
+        // and how the radio heard them. No node id, no seq - those live
+        // inside a frame this node cannot read.
+        Serial.printf("RX  %u bytes  rssi=%.1fdBm snr=%.1fdB  heap=%u (%+d from boot)  reset=%s\n",
+                      (unsigned)len, rssi, snr,
+                      (unsigned)heap_now,
+                      (int)((int32_t)heap_now - (int32_t)heap_at_boot),
+                      reset_reason_text(esp_reset_reason()));
+
+        // The frame itself, for the bridge. Built as one string and
+        // printed once rather than a printf per byte: at 44 bytes either
+        // works, but a 255-byte frame would be 255 separate writes.
+        char hex[HEX_BUF_SIZE];
+        static const char DIGITS[] = "0123456789abcdef";
+        for (size_t i = 0; i < len; i++) {
+            hex[i * 2]     = DIGITS[(buf[i] >> 4) & 0x0f];
+            hex[i * 2 + 1] = DIGITS[buf[i] & 0x0f];
         }
+        hex[len * 2] = '\0';
+
+        Serial.printf("PBF %s %.1f %.1f\n", hex, rssi, snr);
     }
 
     delay(10);
