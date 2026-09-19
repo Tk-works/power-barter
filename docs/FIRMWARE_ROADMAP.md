@@ -374,12 +374,76 @@ every transmission. NVS failure → skip transmission, not fallback to in-RAM.
 **Result (2026-09-19):** 1268 checks, 0 failures against correct code. All three
 mutations caught. Committed.
 
-### Stage 9.3 — TX seals frames before transmit 🔴 Not started
+### Stage 9.3 — TX seals frames before transmit ✅
 
-Modify `src/main.cpp` TX role: call `crypto::seal()` on the plaintext frame
-before `radio::send()`. Requires real per-node keys to be generated and placed
-in `firmware/include/security_keys.h.example` (per node) and
-`gateway/keys.json` (one file, all nodes) — both gitignored.
+**Result (2026-09-19):** both roles build; TX transmits v3 sealed frames.
+Not bench-verifiable on its own — see the note at the end.
+
+**What changed.** TX role encodes plaintext as before, then calls
+`crypto::seal()` and transmits the 44-byte sealed frame instead of the
+40-byte plaintext. Three guards added around it:
+
+- `crypto/secure_frame.h` and `security_keys.h` are included **inside** the
+  `NODE_ROLE_TX` block, not at file scope, so the RX relay build has no way
+  to reach a key even accidentally — enforcing the keyless-relay decision
+  (`alternatives_considered.md` #26) at compile time rather than by
+  convention.
+- `#if !POWERBARTER_KEYS_CONFIGURED` → `#error`, so an unedited template is
+  a build failure rather than a node transmitting under an all-zero key.
+- `static_assert(PACKET_SIZE == SECURED_PLAIN_SIZE)`. The two happen to
+  agree today (both 40), but nothing in either header enforces it, and
+  `seal()` reads exactly `SECURED_PLAIN_SIZE` bytes from whatever it is
+  given — a field added to the packet later would otherwise turn a silent
+  over-read into a transmitted frame containing adjacent memory.
+
+The TX banner now also reports what is actually on the wire (v3, 44 bytes,
+AES-128-CTR + CMAC-32) and the node id, since the serial log is the
+evidence artifact and the shared banner still describes the plaintext codec.
+
+**Keys.** Generated 2026-09-19 with the .NET CSPRNG
+(`System.Security.Cryptography.RandomNumberGenerator`) rather than the
+`Get-Random` command in the template's own comment — `Get-Random` is a
+general-purpose PRNG, not a cryptographic one, and the report has to state
+how keys were generated. Node id **1** (kept, rather than moving to the
+fixture's 4242, so Stage 6's two-node link logs and Stage 9's logs refer to
+the same node). Firmware header and `gateway/keys.json` verified to agree
+byte for byte; both files confirmed gitignored.
+
+**Verification without hardware.** The encode→seal sequence is
+framework-free, so the exact call `main.cpp` now makes was replicated in a
+throwaway host harness and pushed through the real `IngestService` with the
+real `keys.json`:
+
+```
+--- legitimate frame ---  OK 44 bytes accepted  rssi=-61.5dBm snr=9.8dB
+--- same frame again ---  REJECT [422] replayed or out-of-order seq from node_id 1
+--- one flipped bit  ---  REJECT [422] secured frame from node_id 1 failed verification
+```
+
+That is the Stage 9.5 demonstration in full, with everything real except the
+radio. The harness was **deliberately not committed**: it replicates
+`main.cpp`'s logic rather than calling it, so keeping it would create a
+second copy free to drift — the same failure mode rejected for the bridge
+(9.1) and the crypto port (8b.1). Its coverage is already held by the
+committed `secured_frame_v3.bin` fixture.
+
+**Keyless relay verified by inspection, not assertion.** Searching the
+compiled images for the key bytes:
+
+| Image | Size | `k_enc` present | `k_mac` present |
+|---|---|---|---|
+| `node_tx/firmware.bin` | 326,368 B | **yes** | **yes** |
+| `node_rx/firmware.bin` | 316,688 B | **no** | **no** |
+
+Build footprint: TX RAM 6.2% (20,292 B), flash 9.8% (326,001 B); RX RAM
+6.2% (20,204 B), flash 9.5% (316,321 B).
+
+**Cannot be bench-verified alone.** The RX node's receive buffer is still
+sized for a 40-byte v2 frame and will truncate every 44-byte frame. 9.3 and
+9.4 have to be flashed and tested together; flashing TX by itself proves
+nothing. Also note the previously measured **290 ms airtime was for a
+40-byte frame** — 44 bytes will be longer, so that headline figure needs
+re-measuring at 9.5 rather than being carried forward.
 
 ### Stage 9.4 — RX node becomes a pure relay 🔴 Not started
 

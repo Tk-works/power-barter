@@ -65,9 +65,34 @@ static void print_common_banner(const char *stage_title) {
 }
 
 #if defined(NODE_ROLE_TX)
-// --- TX role: Stage 5 send path, Stage 9.2 adds persisted seq ------------
+// --- TX role: Stage 5 send path, 9.2 persisted seq, 9.3 sealed frames ----
+
+// Both of these are included HERE, inside the TX role, rather than at file
+// scope - deliberately. The RX node is a pure relay that holds no key
+// material (docs/report/evidence/alternatives_considered.md #26), and the
+// cleanest way to guarantee that is for the RX build to have no way to
+// reach a key even by accident. A key it never compiles is a key it cannot
+// leak.
+#include "crypto/secure_frame.h"
+#include "security_keys.h"
+
+#if !POWERBARTER_KEYS_CONFIGURED
+#error "No real keys. Copy include/security_keys.h.example to include/security_keys.h, replace both key arrays with random bytes, and set POWERBARTER_KEYS_CONFIGURED to 1. See docs/SECURITY.md section 3."
+#endif
+
+// seal() reads exactly SECURED_PLAIN_SIZE bytes from the buffer it is
+// given. Today PACKET_SIZE happens to equal that, which is why this works
+// at all - but nothing in either header makes the other one true, and a
+// future field added to the packet would turn a silent over-read into a
+// transmitted frame containing whatever followed the buffer in memory.
+// Cheaper to fail the build than to debug that on a radio.
+static_assert(powerbarter::PACKET_SIZE == crypto::SECURED_PLAIN_SIZE,
+              "packet codec and secure frame disagree on plaintext size");
 
 static const uint32_t TX_INTERVAL_MS = 10000;  // fast bring-up cadence, not the eventual deployment interval
+// Must have a matching entry in the gateway's keys.json, under this exact
+// id and carrying these exact keys, or every frame is rejected as coming
+// from an unknown node.
 static const uint16_t TEST_NODE_ID = 1;
 
 static uint32_t last_tx_ms = 0;
@@ -107,7 +132,18 @@ void setup() {
     Serial.begin(115200);
     delay(2000);
     heap_at_boot = ESP.getFreeHeap();
-    print_common_banner("Stage 6: LoRa TX node");
+    print_common_banner("Stage 9: LoRa TX node, sealed frames");
+
+    // The common banner reports the plaintext codec, which is still what
+    // encode() produces - but it is no longer what goes on the air, and
+    // this serial log is the evidence artifact for the report. State what
+    // is actually transmitted rather than leaving it to be inferred.
+    Serial.printf("Wire       : v%u sealed, %u bytes (AES-128-CTR + CMAC-%u)\n",
+                  crypto::SECURED_VERSION, (unsigned)crypto::SECURED_SIZE,
+                  (unsigned)(crypto::SECURED_MAC_SIZE * 8));
+    Serial.printf("Node id    : %u (must match gateway keys.json)\n",
+                  (unsigned)TEST_NODE_ID);
+    Serial.println("----------------------------------------");
 
     radio::Status status = radio::init();
     if (status != radio::Status::Ok) {
@@ -145,11 +181,21 @@ void loop() {
                            "transmission rather than risk reusing a CTR nonce.");
         } else {
             powerbarter::Telemetry t = build_test_packet(seq);
-            uint8_t buf[powerbarter::PACKET_SIZE];
-            powerbarter::encode(t, buf);
+            uint8_t plain[powerbarter::PACKET_SIZE];
+            powerbarter::encode(t, plain);
+
+            // Seal before transmit: AES-128-CTR over the payload, CMAC over
+            // header || ciphertext. From here on nothing plaintext leaves
+            // the antenna. The CTR nonce is (node_id || seq), which is why
+            // Stage 9.2's persisted seq had to land before this stage and
+            // not after - a seq that reset on reboot would repeat the
+            // keystream under the key baked in above. See
+            // storage/seq_store.h and crypto/secure_frame.cpp.
+            uint8_t sealed[crypto::SECURED_SIZE];
+            crypto::seal(plain, POWERBARTER_K_ENC, POWERBARTER_K_MAC, sealed);
 
             uint32_t tx_start_us = micros();
-            radio::Status status = radio::send(buf, sizeof(buf));
+            radio::Status status = radio::send(sealed, sizeof(sealed));
             uint32_t tx_elapsed_us = micros() - tx_start_us;
 
             uint32_t heap_now = ESP.getFreeHeap();

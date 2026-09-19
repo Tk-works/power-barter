@@ -7,3 +7,7 @@
 # Real AES key material - never commit (docs/SECURITY.md section 3).
 # The committed template is include/security_keys.h.example.
 include/security_keys.h
+
+# Host test binaries from the g++ command in each test file's header
+# (see test/test_crypto/test_crypto.cpp). Built ad hoc, not by pio.
+*.exe
