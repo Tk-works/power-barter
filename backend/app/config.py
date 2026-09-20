@@ -50,7 +50,13 @@ class Settings(BaseModel):
     from_env() in application startup."""
 
     db_path: str = DEFAULT_DB_PATH
-    replay_enabled: bool = True
+    # Replay of synthetic telemetry data. Defaults to False (off) now that
+    # hardware exists and real measurements can be the point. Set
+    # POWERBARTER_REPLAY=1 to enable for development/testing with synthetic
+    # data. Replay frames are v2 and never touch the replay window, so they
+    # are safe to run concurrently with real frames - but the provenance
+    # column makes them distinguishable (see models/db.py SOURCE_* constants).
+    replay_enabled: bool = False
     replay_interval_s: float = Field(default=5.0, gt=0)
     # Whether session cookies carry the Secure flag (HTTPS only).
     #

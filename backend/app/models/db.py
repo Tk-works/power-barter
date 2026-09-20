@@ -474,36 +474,63 @@ def insert_telemetry(conn: sqlite3.Connection, packet: Telemetry,
     return _enrich(row)
 
 
-def list_nodes(conn: sqlite3.Connection) -> list:
-    cur = conn.execute("SELECT node_id, label, first_seen_utc, last_seen_utc FROM nodes ORDER BY node_id")
+def list_nodes(conn: sqlite3.Connection, source: str = SOURCE_REAL) -> list:
+    """
+    List all nodes with at least one row in telemetry_raw matching the given
+    source (default SOURCE_REAL). A node is only visible if it has data of
+    that provenance - a synthetic-only node is invisible to SOURCE_REAL queries.
+    """
+    cur = conn.execute(
+        """
+        SELECT DISTINCT n.node_id, n.label, n.first_seen_utc, n.last_seen_utc
+        FROM nodes n
+        JOIN telemetry_raw t ON n.node_id = t.node_id
+        WHERE t.source = ?
+        ORDER BY n.node_id
+        """,
+        (source,)
+    )
     return [dict(r) for r in cur.fetchall()]
 
 
-def latest_per_node(conn: sqlite3.Connection) -> list:
-    """One row per node: whichever telemetry_raw row has the highest id."""
+def latest_per_node(conn: sqlite3.Connection, source: str = SOURCE_REAL) -> list:
+    """
+    One row per node matching the given source (default SOURCE_REAL):
+    whichever telemetry_raw row has the highest id within that source.
+    A node with only synthetic data is invisible to SOURCE_REAL queries.
+    """
     cur = conn.execute(
         """
         SELECT t.* FROM telemetry_raw t
-        JOIN (SELECT node_id, MAX(id) AS max_id FROM telemetry_raw GROUP BY node_id) latest
+        JOIN (SELECT node_id, MAX(id) AS max_id FROM telemetry_raw
+              WHERE source = ? GROUP BY node_id) latest
           ON t.node_id = latest.node_id AND t.id = latest.max_id
+        WHERE t.source = ?
         ORDER BY t.node_id
-        """
+        """,
+        (source, source)
     )
     return [_enrich(dict(r)) for r in cur.fetchall()]
 
 
 def history(conn: sqlite3.Connection, node_id: int, since_utc: Optional[str] = None,
-            limit: int = 500) -> list:
+            limit: int = 500, source: str = SOURCE_REAL) -> list:
+    """
+    History for a node matching the given source (default SOURCE_REAL).
+    Only rows with source == SOURCE_REAL are returned unless explicitly
+    requested otherwise. A node with only synthetic data will have an empty
+    SOURCE_REAL history even if it has synthetic history available.
+    """
     if since_utc is None:
         cur = conn.execute(
-            "SELECT * FROM telemetry_raw WHERE node_id = ? ORDER BY id DESC LIMIT ?",
-            (node_id, limit),
+            "SELECT * FROM telemetry_raw WHERE node_id = ? AND source = ? ORDER BY id DESC LIMIT ?",
+            (node_id, source, limit),
         )
     else:
         cur = conn.execute(
-            "SELECT * FROM telemetry_raw WHERE node_id = ? AND received_at_utc >= ? "
+            "SELECT * FROM telemetry_raw WHERE node_id = ? AND source = ? AND received_at_utc >= ? "
             "ORDER BY id DESC LIMIT ?",
-            (node_id, since_utc, limit),
+            (node_id, source, since_utc, limit),
         )
     rows = [_enrich(dict(r)) for r in cur.fetchall()]
     rows.reverse()  # chronological order for charting

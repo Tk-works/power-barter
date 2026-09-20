@@ -76,15 +76,14 @@ def get_history(request: Request, node_id: int, since: Optional[str] = None, lim
                 audit.record_read(state.conn, user["user_id"], audit.ACTION_HISTORY,
                                    node_id, target_household_id)
 
-        rows = db.history(state.conn, node_id, since_utc=since, limit=limit)
+        rows = db.history(state.conn, node_id, since_utc=since, limit=limit, source=db.SOURCE_REAL)
         if not rows:
-            # Distinguish "node exists, no data in range" from "no such node" -
-            # the dashboard treats these differently (empty chart vs. an
-            # error). Only reached once authorization has already passed, so
-            # this 404 cannot itself be used to probe node existence.
-            known = {n["node_id"] for n in db.list_nodes(state.conn)}
+            # Distinguish "node exists with real data, but no rows in this range" from
+            # "no such node or no real data from this node". Only reached once authorization
+            # has already passed, so this 404 cannot itself be used to probe node existence.
+            known = {n["node_id"] for n in db.list_nodes(state.conn, source=db.SOURCE_REAL)}
             if node_id not in known:
-                raise HTTPException(404, f"unknown node_id {node_id}")
+                raise HTTPException(404, f"unknown node_id {node_id} or no real data available")
     return rows
 
 

@@ -19,6 +19,7 @@
 // introduces a genuinely slow blocking operation on this same core.
 
 #include <Arduino.h>
+#include <cmath>
 
 #include "comms/radio.h"
 #include "config.h"
@@ -78,6 +79,7 @@ static void print_common_banner(const char *stage_title) {
 #include "security_keys.h"
 #include "storage/seq_store.h"
 #include "storage/seq_store_nvs.h"
+#include "sensors/power.h"
 
 #if !POWERBARTER_KEYS_CONFIGURED
 #error "No real keys. Copy include/security_keys.h.example to include/security_keys.h, replace both key arrays with random bytes, and set POWERBARTER_KEYS_CONFIGURED to 1. See docs/SECURITY.md section 3."
@@ -167,6 +169,12 @@ void setup() {
     } else {
         Serial.println("seq store OK.");
     }
+
+    // Stage 10: Initialize load power sensor (INA219).
+    if (!sensors::power::init_load_sensor()) {
+        Serial.println("Load sensor init FAILED - sensor not responding on I2C.");
+        Serial.println("Check: I2C wiring (GPIO 8/9), sensor power, I2C address 0x40.");
+    }
     Serial.println();
 
     last_tx_ms = millis();
@@ -174,6 +182,25 @@ void setup() {
 
 void loop() {
     uint32_t now = millis();
+
+    // Stage 10: Read load power sensor every loop cycle for diagnostics.
+    // This validates the sensor is working correctly by comparing measured
+    // current against expected current: I_expected = V_measured / R_load.
+    // Test setup: 7.2V battery → 220Ω resistor → INA219 load terminals.
+    sensors::PowerReading power;
+    if (sensors::power::read_load_sensor(power)) {
+        float expected_ma = sensors::power::expected_current_ma(power.bus_voltage_v, 220.0f);
+        float error_pct = 0;
+        if (expected_ma > 0) {
+            error_pct = fabs(power.shunt_current_ma - expected_ma) / expected_ma * 100.0f;
+        }
+
+        Serial.printf("[power] V=%.2fV I_measured=%.1fmA I_expected=%.1fmA error=%.1f%%\n",
+                      power.bus_voltage_v,
+                      power.shunt_current_ma,
+                      expected_ma,
+                      error_pct);
+    }
 
     if (now - last_tx_ms >= TX_INTERVAL_MS) {
         last_tx_ms = now;

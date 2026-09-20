@@ -179,6 +179,29 @@ rationale to be documented once back at the hardware to confirm exactly what
 prompted it.
 
 
+--- 7. DIO0 INTERRUPT VERIFIED WORKING - POLLING VS INTERRUPT DECISION (Stage 9.7) --
+
+Issue raised: Stage 9.5 relay initialised cleanly but heard nothing. Could not
+determine if the problem was: (1) no packets arriving, (2) packets arriving but
+modem not decoding, or (3) packets decoded by modem but DIO0 interrupt never
+fires. Polling diagnostic (node_rx_poll) was created to test these in isolation.
+
+Findings (confirmed 2026-09-20):
+  - DIO0 interrupt WORKS reliably. Fires exactly 1:1 with packets received.
+  - No re-triggering, no missed packets, no timing issues.
+  - GPIO 14 → GPIO 7 rewire from Stage 6 fixed whatever was broken.
+  - Interrupt is more power-efficient than polling (CPU sleeps between packets
+    vs busy-wait loop).
+  - Interrupt-driven reception is essential for low-power modes planned in
+    Stage 10+.
+
+Diagnostic method: Added ISR fire counter + logging to measure fires-per-second
+vs packets-per-second. Pattern shows 1 fire per packet with zero between packets.
+
+Decision: Keep interrupt-based reception. Polling diagnostic (node_rx_poll)
+retained as future debugging tool but not used in shipping code.
+
+
 ================================================================================
 BOARD MISIDENTIFICATION (underlying cause of items 2, 3 and 5)
 ================================================================================
